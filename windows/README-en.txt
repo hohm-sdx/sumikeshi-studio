@@ -6,29 +6,23 @@ A Japanese version of this document is in README-ja.txt.
 
 == Setup
 1. If you downloaded the ZIP from the Internet (for example, from the Releases page of the public repository), unblock
-   it as follows before extracting it. Windows marks a ZIP downloaded from the Internet as coming from the Internet. If
-   you extract the ZIP with this mark, Smart App Control may block the setup (install.bat).
+   it before extracting it. If you extract it without unblocking it, Smart App Control may block the setup (install.bat).
    (1) Right-click the downloaded ZIP and open "Properties".
-   (2) On the "General" tab, select the "Unblock" check box near the bottom.
-   (3) Click "OK".
-   - The "Unblock" check box does not appear for a ZIP without the mark (for example, one copied from a file server or
-     a USB drive). In that case, this step is not needed.
+   (2) On the "General" tab, select the "Unblock" check box near the bottom, and click "OK".
+   - If there is no "Unblock" check box (for example, for a ZIP copied from a file server or a USB drive), this step is
+     not needed.
 2. Extract all files from the ZIP. You can extract it anywhere, such as the Downloads folder.
    - The tool does not run directly from inside the ZIP. Be sure to extract it.
-   - Use the extracted folder (sumikeshi-studio) without moving its contents or adding other files to it. Setup
-     cannot be run if its contents are moved to the root of a drive or other files are added to it.
-   - On Windows, extraction may fail if a path (the folder and file names joined together) exceeds 260 characters.
-     The longest path in this ZIP is 136 characters. Keep the path of the destination folder to 121 characters or less.
 3. Double-click install.bat in the extracted folder (sumikeshi-studio). It asks for the type of installation; type 1 or 2
    and press Enter (Enter alone chooses 1). If an earlier installation is found, it does not ask, and updates the tool
    with the same type (see "Updating to a new version").
-   - 1 (Just for me): Administrator rights are not required. The extracted folder is moved to
+   - 1 (Just for me): Administrator rights are not required. The tool is installed in
      %LOCALAPPDATA%\Programs\SumikeshiStudio.
-   - 2 (All users of this PC): Administrator rights are required. The files are copied to
-     C:\Program Files\SumikeshiStudio. You can delete the extracted folder after the installation. Installation from a
-     network folder cannot be done.
+   - 2 (All users of this PC): Administrator rights are required. The tool is installed in
+     C:\Program Files\SumikeshiStudio. Installation from a network folder cannot be done.
    After tens of seconds, "Sumikeshi Studio" appears on the Start menu and the desktop ("墨消しスタジオ" on Japanese
    Windows), and the tool is added to "Installed apps" in Windows. When "Press Enter to close." appears, press Enter.
+   You can delete the extracted folder after the installation (the installation folder has everything the tool needs).
    install.bat shows its messages in the language selected on the start screen of the tool (if none is selected, in the
    Windows display language).
 4. If the forms folder has no forms, you are asked whether to add the sample National Tax Agency forms (扶養控除等申告書,
@@ -89,7 +83,7 @@ area while editing, its frame lines may not be found. To restore the frame lines
 sheet without entries.
 Forms whose sample images are similar (for example, the 2026 and 2027 versions of the same document) are told apart by
 their titles. In "Identifying by title" on the area editor, enter one line with the year and the document name
-separated by a space.
+separated by a space (example: 令和8年分　扶養控除等).
 Pages that are not similar to the sample image of any form (such as deduction certificates) become "Unknown form" and
 are marked "⚠ Review".
 Redacted PDFs are exported with "_redacted" added to the end of the original name (example: form_redacted.pdf).
@@ -195,13 +189,16 @@ another file, the ZIP may have been extracted without being unblocked. Do the fo
 1. Delete the extracted folder.
 2. Unblock the ZIP (step 1 of "Setup").
 3. Extract the ZIP again, and then double-click install.bat.
-In addition, Windows Smart App Control (or your organization's application control) may block components of the tool.
-When they are blocked, install.bat or the start screen of the tool shows a message such as
-"Windows Smart App Control (or your organization's application control) blocked ...".
-Taking a screenshot of that window may help investigate the cause. If the message appears on the start screen of the
-tool, extract the ZIP of the package and run install.bat to see the names of the blocked components.
-If the message says "... These components are not used for analysis or export, so the tool is expected to work
-normally.", you can keep using the tool.
+In addition, Windows Smart App Control (or your organization's application control) may block the loading of components
+of the tool (unsigned .pyd and .dll files). When they are blocked, the tool shows
+"Retrying ... components blocked by Windows (attempt ...)…" and loads those components again. If they are loaded, the
+tool continues.
+- install.bat retries for up to 5 minutes. If the components are still blocked after 5 minutes, the names of the blocked
+  components are shown, and the installation stops. Wait about 10 minutes, and then run install.bat again.
+- When the tool starts (on the screen or from the command line), it retries for up to 1 minute. If the components
+  are still blocked after 1 minute, the names of the blocked components are shown. Wait a moment, and then start the
+  tool again.
+Taking a screenshot of the window that tells you about the block may help investigate the cause.
 
 == Work log
 A record for each exported file is in %LOCALAPPDATA%\SumikeshiStudio\worklog.csv.
@@ -215,7 +212,17 @@ English). Images before redaction are not included, but the locations (paths) of
 (the same as the work log).
 If the window suddenly disappeared last time, the tool also tells you the location of this file the next time it starts.
 
-== Events recorded in Windows diagnostic data
+== Communication between Windows and Microsoft
+Sumikeshi Studio does not send data outside the PC. However, the following two Windows features may communicate with
+Microsoft about the components of Sumikeshi Studio.
+
+(Smart App Control)
+On a PC where Smart App Control is on, when Windows loads an unsigned component (.pyd or .dll), it sends information
+about the component (such as its hash, signature, and file location) to Microsoft to decide whether to allow it to
+load. Sumikeshi Studio loads its components to check them during setup and at startup. Information such as the PDFs
+and images to be redacted and the text read from them is not sent.
+
+(Events recorded in Windows diagnostic data)
 The component used to read text (onnxruntime) records usage events on Windows. Sumikeshi Studio stops this recording
 right after loading the component and each time it reads text. Before it is stopped, however, the following three pieces
 of information are recorded:
@@ -240,13 +247,19 @@ https://www.nta.go.jp/taxes/tetsuzuki/shinsei/annai/gensen/pdf/2026bun_04.pdf
 https://www.nta.go.jp/taxes/tetsuzuki/shinsei/annai/gensen/pdf/2026bun_06.pdf
 
 == Contents of this folder
+The package (the folder where you extracted the ZIP):
+install.bat        Installs and updates the tool: extracts app\app.zip to the fixed location, and adds it to
+                   "Installed apps" and the shortcuts (see "Setup" and "Updating to a new version")
+scripts\           The PowerShell script that install.bat runs (install.ps1; do not run it directly)
+app\app.zip        The tool itself (install.bat extracts it to the installation folder; do not open it directly)
+app\app.json       Values used to check app.zip (such as the version, size, and SHA-256)
+The installation folder (just for me: %LOCALAPPDATA%\Programs\SumikeshiStudio; all users: C:\Program Files\SumikeshiStudio):
 python\            Python 3.14, the tool itself (Lib\site-packages\sumikeshi_studio), and the libraries
-install.bat        Installs and updates the tool: puts it in the fixed location, and adds it to "Installed apps"
-                   and the shortcuts (see "Setup" and "Updating to a new version")
 uninstall.bat      Uninstalls the tool (see "Uninstalling")
 start.bat          Starts the tool
 sumikeshi-cli.bat  Exports from the command line without the screen (see "Exporting from the command line")
-scripts\           PowerShell scripts that install.bat and the other .bat files run (do not run them directly)
+scripts\           The PowerShell script that runs when you uninstall the tool (uninstall.ps1; do not run it directly)
+In both:
 README-ja.txt      The Japanese version of this document
 README-en.txt      This document
 version.txt        Records of this package, such as the version, build date, public source location (Source),
@@ -272,7 +285,8 @@ General Public License 2.1 (its license text is in the shapely entry under licen
 The source code of Qt (PySide6, shiboken6, and qtbase of Qt) and GEOS is in the item for the same version as this
 package on the Releases page of the public repository (https://github.com/hohm-sdx/sumikeshi-studio/releases).
 This package contains the DLLs of the Microsoft Visual C++ Runtime. Their terms are in
-licenses\Microsoft-Visual-C++-Runtime.txt. By using this package, you agree to those terms.
+licenses\Microsoft-Visual-C++-Runtime.txt (the English text and a Japanese translation; the English text prevails). By
+using this package, you agree to those terms.
 Portions of this software are based in part on the work of the FreeType Team (FreeType 2.14.3, included in PDFium, the
 component that renders PDFs as images, in Pillow, the library that handles images, and in Qt, the user interface
 component).

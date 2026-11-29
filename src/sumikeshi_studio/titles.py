@@ -12,8 +12,9 @@ from collections.abc import Sequence
 import cv2
 import numpy as np
 
-from . import align, i18n, ocr, paper
+from . import align, ocr, paper
 from .formstore import TEMPLATE_SCALE, FormSpec, title_key
+from .notes import Note, NoteKind
 
 # 印字のある範囲の上からこの分の1を、題名として読む。印字のある範囲は、濃さ TITLE_INK 未満の画素が
 # TITLE_MIN_INK 個以上ある行の範囲とする。傾きを直すと画像の周りに白い余白が付き、12度の傾きでは
@@ -127,34 +128,24 @@ def _band_title(gray: np.ndarray, tpl: align.Template, H: np.ndarray, engine) ->
     )
 
 
-def similar_note(names: list[str]) -> str:
-    """同じ用紙の部分で類似した様式を、題名で決められなかったときの「⚠要確認」の文（names の先頭がより類似）"""
-    if len(names) == 2:
-        return i18n.tr(
-            "様式『{first}』か『{second}』か決められず、『{first}』で墨消ししました",
-            first=names[0],
-            second=names[1],
-        )
-    return i18n.tr(
-        "様式{names}のどれか決められず、『{first}』で墨消ししました",
-        names=i18n.quoted(names, "『』"),
-        first=names[0],
-    )
+def similar_note(names: list[str]) -> Note:
+    """同じ用紙の部分で類似した様式を、題名で決められなかったときの注記（names の先頭がより類似し、その様式で墨消しする）"""
+    return Note(NoteKind.SIMILAR_FORMS, names=tuple(names))
 
 
 def choose(
     gray: np.ndarray, features: tuple, candidates: list[tuple], engine
-) -> tuple[tuple, str, tuple[FormSpec, ...]]:
+) -> tuple[tuple, Note | None, tuple[FormSpec, ...]]:
     """同じ用紙の部分で成り立った様式（candidates。先頭は作業画像の上の変換を持つ、点の最も多いもの）から、
-    墨消しに使う様式を決める。(見本, 変換, 点)、「⚠要確認」の文（決められたときは空）、類似した様式の一覧を返す
+    墨消しに使う様式を決める。(見本, 変換, 点)、注記（決められたときは None）、類似した様式の一覧を返す
 
     1つだけなら、それを使う。2つ以上なら、見本の上の帯で題名を読み、title_choice で決める。決められなければ、
-    点の最も多い様式を使い、「⚠要確認」の文を返す。
+    点の最も多い様式を使い、注記を返す。
     """
     top = candidates[0]
     similar = tuple(t.spec for t, _, _ in candidates)
     if len(candidates) < 2:
-        return top, "", similar
+        return top, None, similar
     names = [t.name for t, _, _ in candidates]
     chosen = title_choice(_band_title(gray, top[0], top[1], engine), similar)
     if chosen is None:
@@ -165,4 +156,4 @@ def choose(
         H, inliers = align.register(tpl, features)
         if H is None:
             return top, similar_note(names), similar
-    return (tpl, H, inliers), "", similar
+    return (tpl, H, inliers), None, similar

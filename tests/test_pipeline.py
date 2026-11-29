@@ -6,6 +6,7 @@
 """
 
 import dataclasses
+import errno
 import os
 import sys
 import threading
@@ -17,10 +18,9 @@ import cv2
 import numpy as np
 import pdfcheck
 import pypdf
-import pypdfium2 as pdfium
 import pytest
 import scan
-from conftest import cached_analyze, needs_sample_scan
+from conftest import cached_analyze, needs_sample_scan, note_shown, shown
 from field_coverage import (
     assert_covered,
     beyond_line,
@@ -51,6 +51,7 @@ from userforms import bundled, bundled_forms, install_bundled, write_form
 from sumikeshi_studio import (
     align,
     analysis,
+    boxes,
     export,
     formcheck,
     forms,
@@ -62,11 +63,22 @@ from sumikeshi_studio import (
     orientation,
     paper,
     pipeline,
+    texts,
     titles,
     variants,
+    wording,
 )
 from sumikeshi_studio import frames as frames_mod
 from sumikeshi_studio.boxes import Box, Source
+from sumikeshi_studio.i18n import render
+from sumikeshi_studio.notes import Note, NoteKind
+
+
+def note_text(notes) -> str:
+    """注記の並びを、画面に出す文にする（wording.note_text を今の言語で文にする）"""
+    text = wording.note_text(notes)
+    return render(text) if text is not None else ""
+
 
 # 見本のある申告書（公開様式）ごとの、墨消しする個人番号欄の数
 EXPECTED = {
@@ -81,7 +93,7 @@ def test_public_forms_are_classified_and_located(form, analyzed):
     """3度傾けた公開様式のスキャンを、見本の様式に判別し、見本の欄の数の範囲を求める。要確認にしない"""
     _, res = analyzed(form, angle=3)
     kind, n = EXPECTED[form]
-    assert (res.form, res.note, len(res.boxes)) == (kind, "", n)
+    assert (res.form, note_shown(res), len(res.boxes)) == (kind, "", n)
 
 
 @needs_sample_scan
@@ -91,13 +103,16 @@ def test_sample_pages_get_all_fields_fitted_to_frames(analyzed):
     pages = imaging.open_pages(SAMPLE_SCAN)
     expected = [forms.FUYOU, forms.HOKEN, forms.KIHAI, formstore.UNKNOWN]
     for pg, kind in zip(pages, expected, strict=True):
-        res = pipeline.analyze(pg, formset=bundled_forms())
+        res = cached_analyze(pg)  # 回帰テストの「見本」と同じ解析なので共有する
         assert res.form == kind
         if kind == formstore.UNKNOWN:
             # 住宅借入金等特別控除申告書の記入例は、どの様式の見本にも類似しないので、墨消しせず要確認にする
-            assert res.boxes == [] and res.note == forms.UNKNOWN_NOTE
+            assert (
+                res.boxes == []
+                and note_shown(res) == "様式を判別できず、墨消ししていません"
+            )
             continue
-        assert res.note == ""
+        assert note_shown(res) == ""
         (spec,) = [s for s in bundled_forms() if s.name == kind]
         assert [b.kind for b in res.boxes] == [f.name for f in spec.fields]
         assert res.unframed == () and res.crossed == ()
@@ -107,7 +122,7 @@ def test_sample_pages_get_all_fields_fitted_to_frames(analyzed):
 def test_other_years_use_same_template(form, analyzed):
     """年分は確かめず、扶養控除等申告書の令和7・8年分も令和9年分の見本で墨消しする"""
     _, res = analyzed(form)
-    assert res.form == forms.FUYOU and res.note == ""
+    assert res.form == forms.FUYOU and note_shown(res) == ""
     assert len(res.boxes) == 10
 
 
@@ -153,20 +168,47 @@ HAIGUUSHA_BOTTOM = 501
 HAIGUUSHA_SPAN = (561, 987)
 
 
+# 作った試験画像：鍵 → (ファイル, ページの画像の大きさ)。作り方は決まっていて、同じ指定なら中身も同じになるので、
+# 同じプロセスの中では作り直さない
+_made_scans: dict[tuple, tuple[Path, tuple[int, int]]] = {}
+_DIGITS = (
+    scan._digits
+)  # 番号の書き方（テストが置き換えたときは、作った画像を使い回さない）
+
+
+def _scan_file(key, form, kind, angle, boxes, out, make=None, place="center"):
+    """form の用紙に boxes の番号を書いた試験画像のファイルと、ページの画像の大きさ。key があれば、同じ key で作った
+    ファイルを使い回す"""
+    if key is not None and key in _made_scans and _made_scans[key][0].exists():
+        return _made_scans[key]
+    dpi, scan_fn = SCANS[kind]
+    img = written_page(form, dpi, boxes, place)
+    made = (Path((make or scan_fn)(img, out, angle)), img.shape[:2])
+    if key is not None:
+        _made_scans[key] = made
+    return made
+
+
 def _written_scans(form, kind, angle, boxes, tmp_path, make=None, place="center"):
     """番号を書かない用紙と、boxes（ページの画像の座標の欄）に番号を書いた用紙の試験画像のページと、
     ページの画像（傾けない 200dpi）の座標から試験画像の座標への変換と、試験画像の大きさ。place は数字の置き方
-    （scan.written_page）"""
-    dpi, scan_fn = SCANS[kind]
-    scan_fn = make or scan_fn
+    （scan.written_page）。作り方を渡さず、番号の書き方を置き換えていないときは、同じ指定の試験画像を使い回す
+    （番号を書かない用紙は、番号・置き方・欄によらない）"""
+    shared = make is None and scan._digits is _DIGITS
+    blank_key = (form, kind, angle) if shared else None
+    filled_key = (
+        (*blank_key, place, scan.DUMMY, tuple(b.rect() for b in boxes))
+        if shared
+        else None
+    )
     pages = []
-    for name, b in (("blank", ()), ("filled", boxes)):
-        img = written_page(form, dpi, b, place)
-        pages.append(
-            imaging.open_pages(scan_fn(img, tmp_path / f"{name}.pdf", angle))[0]
+    for name, b, key in (("blank", (), blank_key), ("filled", boxes, filled_key)):
+        path, shape = _scan_file(
+            key, form, kind, angle, b, tmp_path / f"{name}.pdf", make, place
         )
-    k = dpi / GRAY_DPI
-    M, shape = scan_transform(img.shape[:2], angle, 0)
+        pages.append(imaging.open_pages(path)[0])
+    k = SCANS[kind][0] / GRAY_DPI
+    M, shape = scan_transform(shape, angle, 0)
     return pages, M @ np.diag([k, k, 1.0]), shape
 
 
@@ -212,14 +254,14 @@ def test_numbers_inside_frame_are_masked(form, kind, angle, place, reference, tm
     )
     res = cached_analyze(blank)
     assert (res.form, len(res.boxes), res.unframed) == (*EXPECTED[form], ())
-    assert res.note == ""  # 枠の線を越えた記入の要確認も付かない
+    assert note_shown(res) == ""  # 枠の線を越えた記入の要確認も付かない
     # スキャンと判定したページの範囲は、線が見つかっても長方形（角を持たない）
     assert all(b.corners is None for b in res.boxes)
     assert_covered(ref_boxes, M, shape, blank, res)
 
     res = cached_analyze(filled)
     assert (res.form, len(res.boxes), res.unframed) == (*EXPECTED[form], ())
-    assert res.note == ""
+    assert note_shown(res) == ""
     left, digits, _ = left_digits(res, filled, blank)
     assert digits > 0
     assert left.sum() == 0
@@ -293,9 +335,10 @@ def test_tall_digits_at_edge_are_not_taken_as_lines(reference, tmp_path, monkeyp
     _, ref_boxes = reference(form)
     inside = _ranges_inside("nta-fuyou-r9", 4)
     dpi, scan_fn = SCANS["jpeg"]
-    blank = imaging.open_pages(
-        scan_fn(written_page(form, dpi), tmp_path / "blank.pdf", 1.5)
-    )[0]
+    path, _ = _scan_file(
+        ("2027bun_01", "jpeg", 1.5), form, "jpeg", 1.5, (), tmp_path / "blank.pdf"
+    )
+    blank = imaging.open_pages(path)[0]
     expected = [b.rect() for b in pipeline.analyze(blank, formset=(inside,)).boxes]
     for digits, place in (("444444444444", "right"), ("111111111111", "left")):
         monkeypatch.setattr(scan, "DUMMY", digits)
@@ -328,9 +371,8 @@ def test_tall_digits_at_right_edge_keep_ranges(
     _, ref_boxes = reference(form)
     inside = _ranges_inside(form_id, 4)
     dpi, scan_fn = SCANS["jpeg"]
-    blank = imaging.open_pages(
-        scan_fn(written_page(form, dpi), tmp_path / "blank.pdf", 0)
-    )[0]
+    path, _ = _scan_file((form, "jpeg", 0), form, "jpeg", 0, (), tmp_path / "blank.pdf")
+    blank = imaging.open_pages(path)[0]
     expected = [b.rect() for b in pipeline.analyze(blank, formset=(inside,)).boxes]
     monkeypatch.setattr(scan, "DUMMY", digits)
     monkeypatch.setattr(scan, "_digits", _tall_digits_at_edge("right"))
@@ -443,7 +485,7 @@ def test_bilevel_scan_without_lines_keeps_template_position(angle, reference, tm
     res = cached_analyze(filled)
     assert (res.form, len(res.boxes)) == EXPECTED[form]
     assert res.unframed == (ref_boxes[0].kind,)
-    assert res.note == (
+    assert note_shown(res) == (
         f"「{ref_boxes[0].kind}」の欄の範囲が、欄に合っていないおそれがあります"
     )
     left, digits, job = left_digits(res, filled, blank)
@@ -515,7 +557,7 @@ def test_writing_beyond_frame_needs_review(
     if crossing:
         assert "本人の個人番号" in res.crossed
         # 10欄とも越えた記入になる組では、欄の名前を並べずに「すべての欄」の文になる
-        assert "「本人の個人番号」" in res.note or res.note == (
+        assert "「本人の個人番号」" in note_shown(res) or note_shown(res) == (
             "すべての欄の範囲が、欄に合っていないおそれがあります"
         )
     else:
@@ -525,14 +567,14 @@ def test_writing_beyond_frame_needs_review(
 def test_review_note_names_fields():
     """欄の要確認の文では、欄の名前を「」で囲んで並べる。ページの全部の欄（2つ以上）なら「すべての欄」とする"""
     every = {"本人", "配偶者", "親族"}
-    assert forms.field_note(["本人", "親族"], every) == (
+    assert note_text([forms.field_note(["本人", "親族"], every)]) == (
         "「本人」「親族」の欄の範囲が、欄に合っていないおそれがあります"
     )
-    assert forms.field_note(["本人", "配偶者", "親族"], every) == (
+    assert note_text([forms.field_note(["本人", "配偶者", "親族"], every)]) == (
         "すべての欄の範囲が、欄に合っていないおそれがあります"
     )
     # 欄が1つだけのページでは、「すべての欄」としない
-    assert forms.field_note(["本人"], {"本人"}) == (
+    assert note_text([forms.field_note(["本人"], {"本人"})]) == (
         "「本人」の欄の範囲が、欄に合っていないおそれがあります"
     )
 
@@ -550,7 +592,8 @@ def test_field_notes_merge_names():
             k: list(names.get(k, ()))
             for k in ("unframed", "crossed", "frameless", "tilted", "shifted")
         }
-        return forms._field_notes(forms._Placed(fields, photo=False, **lists))
+        placed = forms._Placed(fields, photo=False, **lists)
+        return [note_text([note]) for note in forms._field_notes(placed)]
 
     every = fields("甲", "乙", "丙", "丁")
     got = notes(
@@ -591,30 +634,99 @@ def test_review_notes_in_english():
     """英語の画面では、解析の注記を英語にし、欄の名前は "" で囲んで並べる。数で語の形を変える"""
     i18n.set_language(i18n.EN)
     every = {"本人", "配偶者", "親族"}
-    assert forms.field_note(["本人"], every) == (
+    assert note_text([forms.field_note(["本人"], every)]) == (
         'The redaction area of the field "本人" may not match the field'
     )
-    assert forms.field_note(["本人", "親族"], every) == (
+    assert note_text([forms.field_note(["本人", "親族"], every)]) == (
         'The redaction areas of the fields "本人", "親族" may not match the fields'
     )
-    assert forms.field_note(["本人", "配偶者", "親族"], every) == (
+    assert note_text([forms.field_note(["本人", "配偶者", "親族"], every)]) == (
         "The redaction areas of all fields may not match the fields"
     )
-    assert titles.similar_note(["甲", "乙"]) == (
+    assert note_text([titles.similar_note(["甲", "乙"])]) == (
         'The form could not be determined between "甲" and "乙", so the page was redacted with "甲"'
     )
-    assert titles.similar_note(["甲", "乙", "丙"]) == (
+    assert note_text([titles.similar_note(["甲", "乙", "丙"])]) == (
         'The form could not be determined among "甲", "乙", "丙", so the page was redacted with "甲"'
     )
-    assert i18n.tr(forms.UNKNOWN_NOTE) == (
+    assert note_text([Note(NoteKind.UNKNOWN_FORM)]) == (
         "The form could not be identified, so this page is not redacted"
     )
-    assert i18n.tr(forms.OTHER_PAPER_NOTE) == (
+    assert note_text([Note(NoteKind.OTHER_PAPER)]) == (
         "Another sheet whose form could not be identified is also in the image, and that sheet is not redacted"
     )
-    assert i18n.tr(forms.VARIANT_NOTE, name="甲") == (
+    assert note_text([Note(NoteKind.VARIANT, names=("甲",))]) == (
         'This sheet is a variation of the form "甲", so the redaction areas may be misaligned'
     )
+
+
+def note_texts() -> dict[str, str]:
+    """注記の種類ごとの、画面に出す文（今の画面の言語。「⚠ 要確認」の後の文）"""
+    hoken = bundled("nta-hoken-r8")
+    field = formstore.Field("年齢23歳未満の扶養親族", 10, 20, 300, 30, ())
+    found = variants.Variant(
+        hoken, variants.Match(0.45, 0.6), (field,), (), crossed=(field.name,)
+    )
+    every = {"本人", "配偶者", "親族"}
+    return {
+        "様式不明": note_shown(forms.unknown()),
+        "類似した様式が2つ": note_text([titles.similar_note(["甲", "乙"])]),
+        "類似した様式が3つ": note_text([titles.similar_note(["甲", "乙", "丙"])]),
+        "帳票が2枚": note_text([Note(NoteKind.PAPERS, names=("甲", "乙"))]),
+        "用紙が多い": note_text([Note(NoteKind.MANY_PAPERS, count=forms.MAX_FORMS)]),
+        "欄が1つ": note_text([forms.field_note(["本人"], every)]),
+        "欄が2つ": note_text([forms.field_note(["本人", "親族"], every)]),
+        "すべての欄": note_text([forms.field_note(["本人", "配偶者", "親族"], every)]),
+        # ほかの用紙・バリエーション・枠の線を越えた記入の欄の3つを、区切りでつなぐ
+        "つないだ注記": note_shown(forms.from_variant(found, other_paper=True)),
+    }
+
+
+def test_note_texts_in_japanese_and_english():
+    """注記の種類ごとの、画面に出す文。日本語と英語の両方で、文と、注記をつなぐ区切り（日本語は「。」、英語は「. 」）"""
+    assert note_texts() == {
+        "様式不明": "様式を判別できず、墨消ししていません",
+        "類似した様式が2つ": "様式『甲』か『乙』か決められず、『甲』で墨消ししました",
+        "類似した様式が3つ": "様式『甲』『乙』『丙』のどれか決められず、『甲』で墨消ししました",
+        "帳票が2枚": "帳票が2枚写っています（甲、乙）",
+        "用紙が多い": "用紙が多いため、4枚を超える分は墨消ししていません",
+        "欄が1つ": "「本人」の欄の範囲が、欄に合っていないおそれがあります",
+        "欄が2つ": "「本人」「親族」の欄の範囲が、欄に合っていないおそれがあります",
+        "すべての欄": "すべての欄の範囲が、欄に合っていないおそれがあります",
+        "つないだ注記": (
+            "様式を判別できない用紙も写っていて、その用紙は墨消ししていません。"
+            "『保険料控除申告書』のバリエーションのため、範囲がずれているおそれがあります。"
+            "「年齢23歳未満の扶養親族」の欄の範囲が、欄に合っていないおそれがあります"
+        ),
+    }
+    i18n.set_language(i18n.EN)
+    assert note_texts() == {
+        "様式不明": "The form could not be identified, so this page is not redacted",
+        "類似した様式が2つ": (
+            'The form could not be determined between "甲" and "乙", '
+            'so the page was redacted with "甲"'
+        ),
+        "類似した様式が3つ": (
+            'The form could not be determined among "甲", "乙", "丙", '
+            'so the page was redacted with "甲"'
+        ),
+        "帳票が2枚": "2 documents are in the image (甲, 乙)",
+        "用紙が多い": (
+            "Many sheets are in the image, so the sheets beyond 4 are not redacted"
+        ),
+        "欄が1つ": 'The redaction area of the field "本人" may not match the field',
+        "欄が2つ": (
+            'The redaction areas of the fields "本人", "親族" may not match the fields'
+        ),
+        "すべての欄": "The redaction areas of all fields may not match the fields",
+        "つないだ注記": (
+            "Another sheet whose form could not be identified is also in the image, "
+            "and that sheet is not redacted. "
+            'This sheet is a variation of the form "保険料控除申告書", '
+            "so the redaction areas may be misaligned. "
+            'The redaction area of the field "年齢23歳未満の扶養親族" may not match the field'
+        ),
+    }
 
 
 def test_orientation_of_form_comes_from_template(scan, monkeypatch):
@@ -812,62 +924,72 @@ def test_page_job_splits_rectangles_and_polygons_and_checks_corners():
     for bad in (((0, 0), (5, 5)), ((0, 0), (5, float("nan")), (5, 9))):
         res.boxes = [Box(0, 0, 9, 9, "本人の個人番号", Source.AUTO)]
         res.boxes[0].corners = tuple(bad)
-        with pytest.raises(ValueError):
+        with pytest.raises(export.ExportError):
             export.PageJob.of(None, res)
 
 
-def _pdfium_reference(pages, path: Path) -> None:
-    """前の出力の書き方（PDFium の文書に全ページを足してから保存する）で、同じ墨消しのページを書く（比べるため）"""
+def test_output_pages_keep_size_and_resolution_of_input(analyzed, tmp_path):
+    """出力の各ページは、JPEG の画像1枚だけのページで、向きは0度。画像の解像度は、元のページの解像度と同じ。ページの
+    大きさは、元のページの大きさと同じ。傾きを直したページは、元のページの端が切れないように、直した角度の分だけ広い。
+    解像度の記録のない画像のページは、長い辺を A4 の長い辺とみなした大きさ。PDFium と pypdf で、同じ大きさに読める"""
     import io
+    import math
 
-    pdf = pdfium.PdfDocument.new()
-    for src, res in pages:
-        image = export.mask_page(export.PageJob.of(src, res))
-        dpi = imaging.resolve(src).dpi
-        width, height = image.width * 72 / dpi, image.height * 72 / dpi
-        page = pdf.new_page(width, height)
-        obj = pdfium.PdfImage.new(pdf)
-        obj.load_jpeg(io.BytesIO(image.jpeg), inline=True)
-        obj.set_matrix(pdfium.PdfMatrix().scale(width, height))
-        page.insert_obj(obj)
-        page.gen_content()
-        page.close()
-    pdf.save(path)
-    pdf.close()
+    from PIL import Image
 
-
-def test_output_written_page_by_page_matches_previous_layout(analyzed, tmp_path):
-    """1ページずつ書き足した出力は、前の書き方（PDFium）と、ページの数・大きさ・向き・貼った画像（JPEG のまま）・
-    画像の画素の数と色が同じ。PDFium と pypdf のどちらでも読める"""
-    color = imaging.open_pages(DATA / "公開様式_2026bun_04_232dpi_カラー.png")[0]
+    color = DATA / "公開様式_2026bun_04_232dpi_カラー.png"
     pages = [
         analyzed("2027bun_01", filled=True),
         analyzed("2026bun_04", angle=3),
-        (color, pipeline.analyze(color, formset=bundled_forms())),
     ]
-    export.export(pages, tmp_path / "new.pdf")
-    _pdfium_reference(pages, tmp_path / "old.pdf")
-    new, old = (
-        pypdf.PdfReader(tmp_path / "new.pdf"),
-        pypdf.PdfReader(tmp_path / "old.pdf"),
-    )
-    assert len(new.pages) == len(old.pages) == 3
-    for pn, po in zip(new.pages, old.pages):
-        assert [float(v) for v in pn.mediabox] == pytest.approx(
-            [float(v) for v in po.mediabox], abs=0.001
+    page = imaging.open_pages(color)[0]
+    pages.append((page, pipeline.analyze(page, formset=bundled_forms())))
+    expected = []  # 元のページの幅と高さ（ポイント）と、解像度
+    for src, _ in pages[:2]:
+        (scanned,) = pypdf.PdfReader(src.path).pages
+        width, height = (float(v) for v in scanned.mediabox[2:])
+        (image,) = scanned["/Resources"]["/XObject"].values()
+        expected.append((width, height, image.get_object()["/Width"] / width * 72))
+    with Image.open(color) as im:
+        assert "dpi" not in im.info
+        long_side = 297 / 25.4 * 72
+        expected.append(
+            (long_side, long_side * im.height / im.width, im.width / long_side * 72)
         )
-        assert pn.rotation == po.rotation == 0
-        assert _page_images(pn) == _page_images(po)
-        (xn,) = pn["/Resources"]["/XObject"].values()
-        (xo,) = po["/Resources"]["/XObject"].values()
-        for key in ("/Width", "/Height", "/ColorSpace", "/BitsPerComponent", "/Filter"):
-            assert xn.get_object()[key] == xo.get_object()[key], key
-    sizes = []
-    for name in ("new.pdf", "old.pdf"):
-        with imaging.PDF_LOCK, imaging.open_pdf(tmp_path / name) as pdf:
-            sizes.append([v for k in range(len(pdf)) for v in pdf[k].get_size()])
-    assert sizes[0] == pytest.approx(sizes[1], abs=0.001)
-    assert pdfcheck.problems(tmp_path / "new.pdf", _jobs(pages)) == []
+    out = tmp_path / "out.pdf"
+    export.export(pages, out)
+    written = pypdf.PdfReader(out)
+    assert len(written.pages) == 3
+    for page_out, (width, height, dpi), (_, res) in zip(written.pages, expected, pages):
+        assert page_out.rotation == 0
+        (image,) = page_out["/Resources"]["/XObject"].values()
+        image = image.get_object()
+        assert image["/Subtype"] == "/Image" and image["/Filter"] == "/DCTDecode"
+        with Image.open(io.BytesIO(image.get_data())) as jpeg:
+            assert jpeg.format == "JPEG"
+            assert jpeg.size == (image["/Width"], image["/Height"])
+            assert (
+                image["/ColorSpace"]
+                == {"L": "/DeviceGray", "RGB": "/DeviceRGB"}[jpeg.mode]
+            )
+        box = [float(v) for v in page_out.mediabox]
+        assert box[:2] == [0, 0]
+        assert image["/Width"] / box[2] * 72 == pytest.approx(dpi, rel=0.001)
+        assert image["/Height"] / box[3] * 72 == pytest.approx(dpi, rel=0.001)
+        angle = math.radians(abs(res.skew))
+        pixel = 72 / dpi
+        assert box[2] == pytest.approx(
+            width * math.cos(angle) + height * math.sin(angle), abs=pixel
+        )
+        assert box[3] == pytest.approx(
+            height * math.cos(angle) + width * math.sin(angle), abs=pixel
+        )
+    with imaging.PDF_LOCK, imaging.open_pdf(out) as pdf:
+        sizes = [v for k in range(len(pdf)) for v in pdf[k].get_size()]
+    assert sizes == pytest.approx(
+        [float(v) for p in written.pages for v in p.mediabox[2:]], abs=0.001
+    )
+    assert pdfcheck.problems(out, _jobs(pages)) == []
 
 
 def _page_images(page) -> list[bytes]:
@@ -898,8 +1020,92 @@ def test_export_saves_under_temporary_name_then_renames(
     assert src.parent == tmp_path and dst == out
     assert src.name.startswith(".a_redacted.pdf.") and src.suffix == ".tmp"
     assert [p.name for p in tmp_path.iterdir()] == [out.name]
-    assert steps[-1] == (1, 1, "出力しました")
-    assert not any("検査" in m for _, _, m in steps)
+    assert shown(steps[-1]) == (1, 1, "出力しました")
+    assert not any("検査" in shown(m) for _, _, m in steps)
+
+
+def test_export_without_replace_keeps_file_made_before_rename(analyzed, tmp_path):
+    """置き換えない形（replace=False。上書きを確かめていないファイル）では、正式な名前にする直前に同じ名前のファイルが
+    できていたら、置き換えずに ExportError（「出力先に同じ名前のファイルがあります」）にし、一時的な名前のファイルも
+    消す。同じ名前のファイルがなければ、ふつうに出力する"""
+    page, res = analyzed("2027bun_01", filled=True)
+    out = tmp_path / "a_redacted.pdf"
+
+    def made_meanwhile():
+        out.write_bytes(b"other")
+
+    with pytest.raises(export.ExportError) as e:
+        export.export([(page, res)], out, before_replace=made_meanwhile, replace=False)
+    assert render(e.value.text) == f"出力先に同じ名前のファイルがあります（{out.name}）"
+    assert out.read_bytes() == b"other"
+    assert [p.name for p in tmp_path.iterdir()] == [out.name]
+    other = tmp_path / "b_redacted.pdf"
+    export.export([(page, res)], other, replace=False)
+    assert other.read_bytes().startswith(b"%PDF")
+
+
+def test_export_without_replace_uses_rename_on_windows(analyzed, tmp_path, monkeypatch):
+    """Windows では、置き換えない形の正式な名前にする処理に os.rename を使う（Windows の os.rename は、同じ名前の
+    ファイルがあれば FileExistsError になる）。Windows の os.rename の決まりに見立てて確かめる"""
+    page, res = analyzed("2027bun_01", filled=True)
+    out = tmp_path / "a_redacted.pdf"
+    out.write_bytes(b"other")
+    renamed = []
+    real = os.rename
+
+    def windows_rename(src, dst):
+        # os.name を置き換えているあいだは Path が WindowsPath になるので、パスは os.path で調べる
+        renamed.append(os.fspath(dst))
+        if os.path.exists(dst):
+            raise FileExistsError(
+                17, "Cannot create a file when that file already exists"
+            )
+        real(src, dst)
+
+    monkeypatch.setattr(export.os, "name", "nt")
+    monkeypatch.setattr(export.os, "rename", windows_rename)
+    with pytest.raises(export.ExportError):
+        export.export([(page, res)], out, replace=False)
+    assert renamed == [str(out)] and out.read_bytes() == b"other"
+    assert [p.name for p in tmp_path.iterdir()] == [out.name]
+    other = tmp_path / "b_redacted.pdf"
+    export.export([(page, res)], other, replace=False)
+    assert renamed == [str(out), str(other)]
+    assert other.read_bytes().startswith(b"%PDF")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError(errno.ENOTSUP, "Operation not supported"),
+        PermissionError(errno.EPERM, "Operation not permitted"),
+    ],
+)
+def test_export_without_replace_on_file_system_without_hard_links(
+    error, analyzed, tmp_path, monkeypatch
+):
+    """Windows でない OS で、ハードリンクを作れないファイルシステム（FAT・exFAT、Unix の拡張のない SMB の共有フォルダ
+    など。os.link が EPERM・ENOTSUP などを出す）でも、置き換えない形で出力する。同じ名前があれば失敗する開き方で正式な
+    名前の空のファイルを先に作り、それを置き換える。同じ名前のファイルがあれば、置き換えずに EXISTS にする"""
+    page, res = analyzed("2027bun_01", filled=True)
+
+    def no_link(src, dst):
+        raise error
+
+    monkeypatch.setattr(export.os, "link", no_link)
+    out = tmp_path / "a_redacted.pdf"
+    export.export([(page, res)], out, replace=False)
+    assert out.read_bytes().startswith(b"%PDF")
+    assert [p.name for p in tmp_path.iterdir()] == [out.name]
+    other = tmp_path / "b_redacted.pdf"
+    other.write_bytes(b"other")
+    with pytest.raises(export.ExportError) as e:
+        export.export([(page, res)], other, replace=False)
+    assert (
+        render(e.value.text) == f"出力先に同じ名前のファイルがあります（{other.name}）"
+    )
+    assert other.read_bytes() == b"other"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [out.name, other.name]
 
 
 @pytest.mark.parametrize("where", ["save", "before_replace", "replace"])
@@ -923,7 +1129,7 @@ def test_failed_export_leaves_no_file_and_keeps_previous(
     elif where == "before_replace":
 
         def before():
-            raise export.ExportError(export.CHANGED)
+            raise export.ExportError(texts.Export.INPUT_CHANGED)
     else:
 
         def deny(a, b):
@@ -935,7 +1141,7 @@ def test_failed_export_leaves_no_file_and_keeps_previous(
     assert out.read_bytes() == b"previous"
     assert [p.name for p in tmp_path.iterdir()] == [out.name]
     if where == "replace":
-        assert str(e.value).startswith(
+        assert render(e.value.text).startswith(
             "出力先の同じ名前のファイルを、ほかのソフトが開いている可能性があります"
         )
 
@@ -954,7 +1160,7 @@ def test_field_outside_image_keeps_moved_position(tmp_path):
     outside = [b.kind for b in res.boxes if b.y >= cut.shape[0]]
     assert outside and set(outside) <= set(res.unframed)
     assert all(b.w > 0 and b.h > 0 for b in res.boxes)
-    assert all(f"「{k}」" in res.note for k in outside)
+    assert all(f"「{k}」" in note_shown(res) for k in outside)
 
 
 def test_failure_in_one_field_keeps_moved_position(analyzed, monkeypatch):
@@ -993,11 +1199,13 @@ def test_collapsed_pair_falls_back_to_moved_position(monkeypatch):
 
 
 def test_export_refuses_range_without_size(analyzed, tmp_path):
-    """幅か高さが0以下の範囲は、黙って塗らずに出力を失敗にする"""
+    """幅か高さが0以下の範囲は、黙って塗らずに出力を失敗にする（範囲の名前を入れた文を持つ例外）"""
     page, res = analyzed("2026bun_04")
     res.boxes[0].h = 0
-    with pytest.raises(ValueError, match="墨消しする範囲の大きさが正しくありません"):
+    with pytest.raises(export.ExportError) as e:
         export.export([(page, res)], tmp_path / "out.pdf")
+    kind = render(boxes.kind_text(res.boxes[0].kind))
+    assert render(e.value.text) == f"墨消しする範囲の大きさが正しくありません（{kind}）"
     assert list(tmp_path.iterdir()) == []
 
 
@@ -1014,8 +1222,9 @@ def test_ocr_uses_bundled_models_without_downloading(monkeypatch, tmp_path):
     gray = page_image("2026bun_06")[:400]
     text = "".join(t.text for t in ocr.read(gray, upright=True).texts)
     assert "基礎控除申告書" in text
-    with pytest.raises(ocr.ModelError, match="OCR のモデルのファイルがありません"):
+    with pytest.raises(ocr.ModelError) as caught:
         ocr.model_params(tmp_path)
+    assert shown(caught.value.text).startswith("OCR のモデルのファイルがありません")
 
 
 # onnxruntime は、CI の機械（次の環境変数のどれかがある）では、止めなくても利用状況の記録のファイルを書かない
@@ -1136,26 +1345,6 @@ def test_template_image_is_remembered_with_revision(tmp_path):
     assert not np.array_equal(align._template_image(newer)[0], before)
 
 
-def test_check_output_tool_accepts_output_of_sample(tmp_path):
-    """tools/check_output.py は、試験用の画像を何も変えずに出力した PDF を「問題なし」とし、墨消しのない PDF は
-    「墨消しできていない範囲」とする（Windows で出力した PDF を確かめるため）"""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-    import check_output
-
-    (page,) = imaging.open_pages(check_output.SAMPLE)
-    res = pipeline.analyze(page, formset=bundled_forms())
-    # 傾きの補正も回転もない画像（傾けずに描いた試験用の画像）を出力できる
-    assert (res.quarter_turns, abs(res.skew) < 0.05) == (0, True)
-    export.export([(page, res)], tmp_path / "ok.pdf")
-    assert check_output.check(tmp_path / "ok.pdf") == []
-    for b in res.boxes:
-        b.active = False
-    export.export([(page, res)], tmp_path / "none.pdf")
-    assert "墨消しできていない範囲（1ページ）" in check_output.check(
-        tmp_path / "none.pdf"
-    )
-
-
 @pytest.mark.parametrize("kind", ["jpeg_72dpi", "pdf_page_in_pixels"])
 def test_implausible_resolution_is_treated_as_a4(kind, scan, tmp_path):
     """画像を保存するソフトが既定で書き込む 72dpi などは、A4 とみなして扱う"""
@@ -1227,7 +1416,7 @@ def test_title_is_not_read_when_a_template_matches(monkeypatch):
     monkeypatch.setattr(titles, "_band_title", no_title)
     for form, (kind, n) in EXPECTED.items():
         res = forms.locate(page_image(form), ocr.Engine.RAPIDOCR, bundled_forms())
-        assert (res.form, len(res.fields), res.note, len(res.similar)) == (
+        assert (res.form, len(res.fields), note_shown(res), len(res.similar)) == (
             kind,
             n,
             "",
@@ -1258,7 +1447,7 @@ def test_title_is_not_read_when_no_template_matches(which, scan, tmp_path, monke
     monkeypatch.setattr(titles, "_band_title", no_title)
     res = pipeline.analyze(page, formset=(*bundled_forms(), *loaded.active))
     assert res.form == formstore.UNKNOWN and res.boxes == []
-    assert res.note == forms.UNKNOWN_NOTE
+    assert note_shown(res) == "様式を判別できず、墨消ししていません"
 
 
 @pytest.mark.parametrize("bilevel", [False, True], ids=["gray", "bilevel"])
@@ -1319,7 +1508,7 @@ def test_edge_shadow_of_scan_is_not_other_paper(tmp_path):
     Image.fromarray(img).save(path, dpi=(GRAY_DPI, GRAY_DPI))
     res = pipeline.analyze(imaging.open_pages(path)[0], formset=bundled_forms())
     assert res.form == forms.KIHAI
-    assert "様式を判別できない用紙" not in res.note
+    assert "様式を判別できない用紙" not in note_shown(res)
 
 
 def test_certificates_are_not_forms(tmp_path):
@@ -1332,7 +1521,7 @@ def test_certificates_are_not_forms(tmp_path):
     src = make_certificate_scan("生命保険", tmp_path / "cert.pdf")
     res = pipeline.analyze(imaging.open_pages(src)[0], formset=bundled_forms())
     assert res.form == formstore.UNKNOWN
-    assert res.boxes == [] and res.note == forms.UNKNOWN_NOTE
+    assert res.boxes == [] and note_shown(res) == "様式を判別できず、墨消ししていません"
 
 
 @pytest.mark.parametrize("angle", [16, 20])
@@ -1344,7 +1533,7 @@ def test_scan_tilted_beyond_skew_limit_needs_review(angle, scan):
     filled = imaging.open_pages(scan("2027bun_01", angle=angle, filled=True))[0]
     res = cached_analyze(filled)
     assert (res.form, res.skew) == (forms.FUYOU, 0)
-    assert res.note and set(res.unframed) == {b.kind for b in res.boxes}
+    assert note_shown(res) and set(res.unframed) == {b.kind for b in res.boxes}
     left, digits, _ = left_digits(res, filled, blank)
     assert digits > 0 and left.sum() == 0
 
@@ -1415,7 +1604,7 @@ def test_edited_and_registered_forms_are_used(scan, tmp_path):
     write_form(tmp_path, "nta-fuyou-r9", forms.FUYOU, fields=3, revision=2, frame=True)
     loaded = formstore.load(formstore.FolderChoice(tmp_path))
     res = pipeline.analyze(page, formset=loaded.active)
-    assert res.form == forms.FUYOU and len(res.boxes) == 3 and res.note == ""
+    assert res.form == forms.FUYOU and len(res.boxes) == 3 and note_shown(res) == ""
     assert [(s.id, s.revision, s.folder) for s in res.used] == [
         ("nta-fuyou-r9", 2, str(tmp_path))
     ]
@@ -1424,7 +1613,7 @@ def test_edited_and_registered_forms_are_used(scan, tmp_path):
     write_form(tmp_path, "u-0001", "登録した扶養控除等申告書", fields=2)
     loaded = formstore.load(formstore.FolderChoice(tmp_path))
     res = pipeline.analyze(page, formset=loaded.active)
-    assert res.form == "登録した扶養控除等申告書" and res.note == ""
+    assert res.form == "登録した扶養控除等申告書" and note_shown(res) == ""
     assert [b.kind for b in res.boxes] == ["支払者の法人（個人）番号", "本人の個人番号"]
     assert [s.id for s in res.used] == ["u-0001"]
 
@@ -1435,10 +1624,11 @@ def test_unreadable_template_image_raises_form_error(scan, tmp_path):
     write_form(tmp_path, "u-0002", "消えた様式")
     (spec,) = formstore.load(formstore.FolderChoice(tmp_path)).active
     (tmp_path / spec.image).unlink()
-    with pytest.raises(
-        formstore.FormError, match="様式「消えた様式」の見本の画像を読めません"
-    ):
+    with pytest.raises(formstore.FormError) as caught:
         pipeline.analyze(page, formset=(*bundled_forms(), spec))
+    assert shown(caught.value.text).startswith(
+        "様式「消えた様式」の見本の画像を読めません"
+    )
 
 
 def test_unused_form_is_not_used_for_alignment(scan, tmp_path):
@@ -1449,7 +1639,7 @@ def test_unused_form_is_not_used_for_alignment(scan, tmp_path):
     loaded = formstore.load(formstore.FolderChoice(tmp_path), {"nta-hoken-r8"})
     res = pipeline.analyze(page, formset=loaded.active)
     assert res.form == formstore.UNKNOWN and res.boxes == []
-    assert res.note == forms.UNKNOWN_NOTE
+    assert note_shown(res) == "様式を判別できず、墨消ししていません"
 
 
 def test_form_aligned_for_orientation_is_tried_first(scan, monkeypatch):

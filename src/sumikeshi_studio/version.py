@@ -10,7 +10,8 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .i18n import tr
+from .message import Msg
+from .texts import Common
 
 # 配布用パッケージの、バージョンと作った日を書いたファイル（tools/make_dist.py が作る）。前の配布用パッケージの
 # 「バージョン.txt」は読まない（新しい配布用パッケージには version.txt が入る）
@@ -48,8 +49,8 @@ def version_text() -> str:
     )
 
 
-def version_label() -> str:
+def version_label() -> Msg:
     """起動の画面の上に出すバージョン。作った日は出さない（異常終了の記録などには version_text で残す）"""
     if _version_file() is None:
-        return tr("バージョン {version}（開発用の環境）", version=__version__)
-    return tr("バージョン {version}", version=__version__)
+        return Common.VERSION_DEV_LABEL(version=__version__)
+    return Common.VERSION_LABEL(version=__version__)

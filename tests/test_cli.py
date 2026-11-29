@@ -6,24 +6,44 @@
 画面の部品（QtWidgets）を読み込まないことは、最後のテストで、別のプロセスで確かめる。
 """
 
+import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pdfcheck
 import pytest
-from conftest import cached_analyze
+from conftest import BreakingPool, cached_analyze, shown
 from gui import log_rows
 from PIL import Image
 from scan import page_image
 from test_english_screens import japanese_left
+from test_review import auto, make_doc, report, result
 from test_variants import warped
 from userforms import install_bundled
 
-from sumikeshi_studio import align, cli, export, i18n, imaging, pipeline
+from sumikeshi_studio import (
+    align,
+    analysis,
+    backend,
+    cli,
+    cliflow,
+    export,
+    formstore,
+    i18n,
+    imaging,
+    nativecheck,
+    pipeline,
+    review,
+    texts,
+    worklog,
+)
 
 
 @pytest.fixture
@@ -110,7 +130,7 @@ def test_no_arguments_show_usage(gui_env, monkeypatch, capsys):
     assert cli.run([]) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err.splitlines() == cli.HELP.splitlines()
+    assert captured.err.splitlines() == texts.Cli.HELP.ja.splitlines()
     monkeypatch.setenv(i18n.LANGUAGE_ENV, i18n.EN)
     assert cli.run([]) == 2
     err = capsys.readouterr().err.splitlines()
@@ -214,7 +234,7 @@ def test_two_folders_and_long_paths(
         f"in/{named[0].stem}_redacted.pdf",
         "in_2/x_redacted.pdf",
     ]
-    monkeypatch.setattr(cli.exporttext, "long_paths", lambda: False)
+    monkeypatch.setattr(cli.exportplan, "long_paths", lambda: False)
     deep = tmp_path / ("o" * (259 - len(str(tmp_path)) - 1))
     deep.mkdir()
     code, lines, _ = run(capsys, named[0], "--out", deep, "--forms", forms)
@@ -373,7 +393,8 @@ def test_forms_problems_stop_before_any_file(gui_env, files, out, tmp_path, caps
 def test_failed_page_is_exported_without_redaction(
     gui_env, two_pages, forms, out, tmp_path, monkeypatch, capsys
 ):
-    """解析が失敗したページは、墨消しせずに出力し、確かめるべきページとして理由と一緒に出す（番号 0）"""
+    """解析が失敗したページは、墨消しせずに出力し、確かめるべきページとして理由と一緒に出す（番号 0）。想定外の
+    例外の理由は、型の名前だけを入れた汎用の文にし、元の例外の経過は、エラーの出力に1回だけ出す"""
 
     def analyze(page, *args, **kwargs):
         if page.index == 1:
@@ -381,19 +402,56 @@ def test_failed_page_is_exported_without_redaction(
         return cached_analyze(page, *args, **kwargs)
 
     monkeypatch.setattr(pipeline, "analyze", analyze)
-    code, lines, _ = run(capsys, two_pages, "--out", out, "--forms", forms)
+    code, lines, err = run(capsys, two_pages, "--out", out, "--forms", forms)
     assert code == 0
     i = lines.index("　　確かめるべきページ：")
     assert lines[i + 1 :][-4:-2] == [
         "　　　　✕ 処理できません（墨消しせずに出力しました）：2",
-        "　　　　　　2ページ目：RuntimeError: 試験用の失敗",
+        "　　　　　　2ページ目：想定していないエラーが起きました（RuntimeError）。",
     ]
+    assert err.count("RuntimeError: 試験用の失敗") == 1
+    assert sum(line.startswith("Traceback") for line in err) == 1
     output = out / f"{two_pages.stem}_redacted.pdf"
     assert pdfcheck.text_left_in(output) == []
     with imaging.PDF_LOCK, imaging.open_pdf(output) as pdf:
         assert len(pdf) == 2
     [row] = log_rows(tmp_path)
     assert row["Pages not analyzed"] == "2" and row["Pages"] == "2"
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (
+            imaging.InputError(
+                texts.Open.PDF_PAGE_UNREADABLE(page=2, name="二ページ.pdf")
+            ),
+            "PDF の2ページ目を読めません: 二ページ.pdf",
+        ),
+        (
+            formstore.FormError(
+                texts.Forms.TEMPLATE_IMAGE_UNREADABLE(name="住宅", path="パス")
+            ),
+            "様式「住宅」の見本の画像を読めません。（パス）",
+        ),
+    ],
+)
+def test_reason_of_page_not_analyzed_is_told_without_class_name(
+    error, reason, gui_env, two_pages, forms, out, monkeypatch, capsys
+):
+    """解析で、入力のファイルを読めない（imaging.InputError）ページと、様式の見本の画像を読めない（formstore.FormError）
+    ページの理由は、例外の型の名前を付けずに、その文だけを出す"""
+
+    def analyze(page, *args, **kwargs):
+        if page.index == 1:
+            raise error
+        return cached_analyze(page, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "analyze", analyze)
+    code, lines, _ = run(capsys, two_pages, "--out", out, "--forms", forms)
+    assert code == 0
+    assert f"　　　　　　2ページ目：{reason}" in lines
+    assert not any(type(error).__name__ in line for line in lines)
 
 
 def test_file_with_page_ending_analysis_process_is_not_exported(
@@ -443,10 +501,185 @@ def test_file_with_page_ending_analysis_process_in_english(
     )
 
 
+def test_export_continues_in_restarted_process_when_analysis_process_ends(
+    gui_env, named, forms, out, monkeypatch, capsys
+):
+    """出力の墨消しで解析のプロセスが終わったファイルは出力せず（番号 1）、解析のプロセスを起動し直して、次のファイルを
+    起動し直した解析のプロセスで墨消しして出力する（コマンドラインのプロセスでは墨消ししない）"""
+    from concurrent.futures.process import BrokenProcessPool
+
+    real = export.mask_page
+    threads = []
+
+    def mask_page(job):
+        if job.source.path == named[0]:
+            raise BrokenProcessPool("解析のプロセスが終わった")
+        threads.append(threading.current_thread().name)
+        return real(job)
+
+    monkeypatch.setattr(export, "mask_page", mask_page)
+    code, lines, _ = run(capsys, *named, "--out", out, "--forms", forms)
+    assert code == 1
+    assert [p.name for p in out.iterdir()] == ["hoken_redacted.pdf"]
+    assert (
+        f"　　✗ {named[0].name}：出力できませんでした。{shown(texts.Common.ANALYSIS_CRASHED)}"
+        in lines
+    )
+    assert threads and all(name.startswith("ThreadPoolExecutor") for name in threads)
+
+
+def test_export_stops_when_analysis_process_cannot_be_restarted(
+    gui_env, named, forms, out, monkeypatch, capsys
+):
+    """出力の墨消しで解析のプロセスが終わり、解析のプロセスを起動し直せないときは、残りのファイルを出力せず、その理由
+    （解析のプロセスを起動できなかったこと）を示す（番号 1）"""
+    from concurrent.futures.process import BrokenProcessPool
+
+    made = []
+
+    def pool(n):
+        made.append(n)
+        if len(made) > 1:
+            raise RuntimeError("起動できない")
+        return BreakingPool(n)
+
+    def mask_page(job):
+        raise BrokenProcessPool("解析のプロセスが終わった")
+
+    monkeypatch.setattr(backend, "new_executor", pool)
+    monkeypatch.setattr(backend, "RESTART_WAIT", 0.3)
+    monkeypatch.setattr(export, "mask_page", mask_page)
+    code, lines, _ = run(capsys, *named, "--out", out, "--forms", forms)
+    assert code == 1 and list(out.iterdir()) == []
+    assert len(made) >= 2  # 起動し直そうとして、できなかった
+    assert (
+        f"　　✗ {named[0].name}：出力できませんでした。{shown(texts.Common.ANALYSIS_CRASHED)}"
+        in lines
+    )
+    assert (
+        f"　　✗ {named[1].name}：出力できませんでした。{shown(texts.Common.ANALYSIS_NOT_STARTED)}"
+        in lines
+    )
+
+
+def test_preparation_failure_stops_before_any_file(
+    gui_env, named, forms, out, monkeypatch, capsys
+):
+    """起動の準備（解析のプロセスの立ち上げ）に失敗したら、どのファイルも処理せず、理由を標準エラー出力の最後の行に
+    出す（番号 2。その前に、例外の記録も標準エラー出力に出る）。結果のまとめは出さない"""
+
+    def fail():
+        raise RuntimeError("試験の失敗")
+
+    monkeypatch.setattr(analysis, "prepare", fail)
+    code, lines, err = run(capsys, *named, "--out", out, "--forms", forms)
+    assert code == 2 and list(out.iterdir()) == []
+    assert err[-1] == "起動の準備ができませんでした。RuntimeError: 試験の失敗"
+    assert not any(line.startswith("出力したファイル：") for line in lines)
+
+
+def test_parts_blocked_at_start_stop_before_any_file(
+    gui_env, named, forms, out, monkeypatch, capsys, tmp_path
+):
+    """起動のときの部品の確認（nativecheck.check_at_start）で、止められた部品を読み込み直すあいだは、その文を標準
+    エラー出力に1行ずつ出す。上限まで止められたら、どのファイルも処理せず、理由を標準エラー出力の最後の行に出す（番号 2）"""
+    site = tmp_path / "site-packages"
+    now = [0.0]
+
+    def load(path):
+        if path.name != "cv2.pyd":
+            return 0
+        now[0] += 5
+        return nativecheck.POLICY_BLOCKED
+
+    def wait(seconds):
+        now[0] += seconds
+
+    real = nativecheck.check_at_start
+    monkeypatch.setattr(
+        nativecheck,
+        "check_at_start",
+        lambda say: real(say, load, wait=wait, clock=lambda: now[0], site=site),
+    )
+    code, lines, err = run(capsys, *named, "--out", out, "--forms", forms)
+    assert code == 2 and list(out.iterdir()) == []
+    # 止められた読み込み1回に5秒かかるので、読み込み直しは15秒ごと（確認を始めてから5・20・35・50秒。次は65秒で、
+    # 1分を過ぎる）
+    assert [line for line in err if "読み込み直しています" in line] == [
+        f"Windows に止められた部品（1個）を、読み込み直しています（{n}回目）…"
+        for n in range(1, 5)
+    ]
+    assert err[-1] == (
+        "起動の準備ができませんでした。少し待ってから、ツールを起動し直してください。"
+        "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（cv2：cv2.pyd）を"
+        "止めました。この画面のスクリーンショットを撮っておくと、原因の調査に役立つ場合があります。"
+    )
+    assert not any("読み込み直しています" in line for line in lines)
+
+
+def test_output_that_would_overwrite_input_stops_before_any_file(
+    gui_env, named, forms, out, capsys
+):
+    """出力先が、開いたファイルのどれかと同じファイルになるときは、どのファイルも処理せず、理由を標準エラー出力に出す
+    （番号 2）"""
+    redacted = out / f"{named[1].stem}_redacted.pdf"
+    shutil.copy(named[0], redacted)
+    code, lines, err = run(capsys, named[1], redacted, "--out", out, "--forms", forms)
+    assert code == 2 and lines == []
+    assert err == ["元のファイルには上書きできません。別のフォルダを選んでください。"]
+    assert [p.name for p in out.iterdir()] == [redacted.name]
+
+
+def test_work_log_failure_is_told_after_result(gui_env, named, forms, out, capsys):
+    """作業ログに書けなくても出力し（番号 0）、そのファイルの結果の行の後に、書けなかった理由を示す"""
+    log = worklog.log_dir() / worklog.LOG_NAME
+    log.mkdir(parents=True)  # 作業ログのファイルの場所にフォルダがあり、書けない
+    code, lines, _ = run(capsys, named[0], "--out", out, "--forms", forms)
+    assert code == 0
+    assert (out / f"{named[0].stem}_redacted.pdf").read_bytes().startswith(b"%PDF")
+    result = lines.index(f"　　✓ {named[0].stem}_redacted.pdf　墨消しした範囲：10か所")
+    assert re.fullmatch(
+        "　　作業ログに書けませんでした（[A-Za-z]+Error: .+）。"
+        "worklog.csv を開いているソフトがあれば閉じてください。",
+        lines[result + 1],
+    )
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_file_made_during_export_is_replaced_only_with_overwrite(
+    overwrite, gui_env, named, forms, out, monkeypatch, capsys
+):
+    """出力の途中で出力先にできた同じ名前のファイルは、--overwrite がなければ置き換えず、そのファイルは出力できなかった
+    とする（番号 1）。--overwrite があれば置き換える"""
+    late = out / f"{named[0].stem}_redacted.pdf"
+    real = export.export
+
+    def made_late(pages, path, *args, **kwargs):
+        if path == late:
+            late.write_bytes(b"other")
+        return real(pages, path, *args, **kwargs)
+
+    monkeypatch.setattr(export, "export", made_late)
+    args = [*named, "--out", out, "--forms", forms] + (
+        ["--overwrite"] if overwrite else []
+    )
+    code, lines, _ = run(capsys, *args)
+    if overwrite:
+        assert code == 0 and late.read_bytes().startswith(b"%PDF")
+    else:
+        assert code == 1 and late.read_bytes() == b"other"
+        assert (
+            f"　　✗ {named[0].name}：出力できませんでした。出力先に同じ名前のファイルがあります（{late.name}）"
+            in lines
+        )
+    assert (out / f"{named[1].stem}_redacted.pdf").read_bytes().startswith(b"%PDF")
+
+
 def test_page_that_cannot_be_rendered_stops_the_file(
     gui_env, files, forms, out, monkeypatch, capsys
 ):
-    """ページを画像にできなければ、そのファイルは出力しない（一時的なファイルも残さない。番号 1）"""
+    """ページを画像にできなければ、そのファイルは出力しない（一時的なファイルも残さない。番号 1）。想定外の例外の
+    理由は、型の名前だけを入れた汎用の文"""
 
     def broken(job):
         raise OSError("読めない")
@@ -454,7 +687,10 @@ def test_page_that_cannot_be_rendered_stops_the_file(
     monkeypatch.setattr(export, "mask_page", broken)
     code, lines, _ = run(capsys, files[0], "--out", out, "--forms", forms)
     assert code == 1 and list(out.iterdir()) == []
-    assert f"　　✗ {files[0].name}：出力できませんでした。OSError: 読めない" in lines
+    assert (
+        f"　　✗ {files[0].name}：出力できませんでした。"
+        "想定していないエラーが起きました（OSError）。"
+    ) in lines
 
 
 def test_unreadable_page_in_export_is_told_without_class_name(
@@ -481,13 +717,13 @@ def test_results_keep_no_work_image(
     """1つのファイルのページの解析の結果は、作業画像を持たずに、高さ・幅だけを持って出力まで待つ（ページが多くても
     メモリが増え続けないように）。出力は高さ・幅で範囲を換算するので、今までどおり墨消しする"""
     kept = []
-    export_file = cli.Runner.export
+    real_export = export.export
 
-    def keep_then_export(self, doc):
-        kept.extend(st.result for st in doc.pages)
-        export_file(self, doc)
+    def record_then_export(pages, *args, **kwargs):
+        kept.extend(res for _, res in pages)
+        return real_export(pages, *args, **kwargs)
 
-    monkeypatch.setattr(cli.Runner, "export", keep_then_export)
+    monkeypatch.setattr(export, "export", record_then_export)
     code, _, err = run(capsys, two_pages, "--out", out, "--forms", forms)
     assert (code, err) == (0, [])
     assert len(kept) == 2
@@ -501,39 +737,247 @@ def test_results_keep_no_work_image(
     assert pdfcheck.problems(pdf, jobs) == []
 
 
+@pytest.fixture
+def late_sigint():
+    """コマンドラインが受け取らなかった SIGINT（Ctrl+C）の一覧。テストのあいだ、SIGINT の受け手をこのテストのものに
+    する（コマンドラインは、動いているあいだだけ自分の受け手に替え、終わると戻す。戻した後に届いた SIGINT で、
+    pytest を止めないため）"""
+    late = []
+    previous = signal.signal(signal.SIGINT, lambda *_: late.append(1))
+    yield late
+    signal.signal(signal.SIGINT, previous)
+
+
 def test_stops_after_current_file_on_ctrl_c(
-    gui_env, named, forms, out, monkeypatch, capsys
+    gui_env, named, forms, out, monkeypatch, capsys, late_sigint
 ):
     """Ctrl+C を受け取ると、今のファイルの出力が終わってから止め、残りのファイルは処理しない（番号 3）"""
-    export_file = cli.Runner.export
+    real_export = export.export
+    pressed = []
 
-    def export_then_stop(self, doc):
-        self.stop_requested = (
-            True  # 1つ目のファイルの解析が終わった後に Ctrl+C を押したことにする
-        )
-        export_file(self, doc)
+    def ctrl_c_then_export(*args, **kwargs):
+        if not pressed:
+            # 1つ目のファイルの出力の途中で Ctrl+C を押す
+            pressed.append(1)
+            signal.raise_signal(signal.SIGINT)
+        return real_export(*args, **kwargs)
 
-    monkeypatch.setattr(cli.Runner, "export", export_then_stop)
+    monkeypatch.setattr(export, "export", ctrl_c_then_export)
     code, lines, _ = run(capsys, *named, "--out", out, "--forms", forms)
     assert code == 3
     assert [p.name for p in out.iterdir()] == [f"{named[0].stem}_redacted.pdf"]
     assert "途中で止めました。残りの1件のファイルは処理していません。" in lines
+    assert late_sigint == []
 
 
 def test_stops_during_analysis_without_exporting(
-    gui_env, two_pages, forms, out, monkeypatch, capsys
+    gui_env, two_pages, forms, out, monkeypatch, capsys, late_sigint
 ):
     """解析中に Ctrl+C を受け取ると、そのファイルは出力せずに止める（番号 3）"""
-    page_done = cli.Runner.page_done
+    real_analyze = pipeline.analyze
+    pressed = []
 
-    def stop_on_first_page(self, *args):
-        self.stop_requested = True
-        page_done(self, *args)
+    def ctrl_c_then_analyze(*args, **kwargs):
+        if not pressed:
+            pressed.append(1)
+            signal.raise_signal(signal.SIGINT)  # 1ページ目の解析の途中で Ctrl+C を押す
+        return real_analyze(*args, **kwargs)
 
-    monkeypatch.setattr(cli.Runner, "page_done", stop_on_first_page)
+    monkeypatch.setattr(pipeline, "analyze", ctrl_c_then_analyze)
     code, lines, _ = run(capsys, two_pages, "--out", out, "--forms", forms)
     assert code == 3 and list(out.iterdir()) == []
     assert "途中で止めました。残りの1件のファイルは処理していません。" in lines
+    assert late_sigint == []
+
+
+# ---------------------------------------------------------------- 主スレッドの小さいループ（cli.Loop）
+
+
+def test_loop_runs_posted_functions_on_main_thread_in_order():
+    """ループは、どのスレッドから頼まれた関数も、主スレッドで、頼まれた順に動かし、quit で終わる。頼まれた関数の中で
+    頼んだ関数は、その関数が終わってから動かす"""
+    loop = cli.Loop()
+    ran = []
+
+    def first():
+        ran.append(("first", threading.get_ident()))
+        loop.owner.post(lambda: ran.append(("inner", threading.get_ident())))
+        ran.append(("first end", threading.get_ident()))
+
+    def post_from_thread():
+        loop.owner.post(first)
+        loop.owner.post(loop.quit)
+
+    t = threading.Thread(target=post_from_thread)
+    t.start()
+    t.join(30)
+    loop.run(lambda: None)
+    me = threading.get_ident()
+    assert ran == [("first", me), ("first end", me)]  # quit を inner より先に頼んだ
+    assert loop.owner.thread == me
+
+
+def test_loop_checks_regularly_and_keeps_going_after_errors(monkeypatch):
+    """ループは、頼まれた関数が続いても、待っていても、STOP_CHECK 秒ごとに check を呼ぶ（Ctrl+C を確かめるため）。
+    頼まれた関数と check が例外を出したときは、例外を知らせて（sys.excepthook）続ける"""
+    monkeypatch.setattr(cli, "STOP_CHECK", 0.02)
+    reported = []
+    monkeypatch.setattr(sys, "excepthook", lambda *info: reported.append(info[0]))
+    loop = cli.Loop()
+    checks = []
+
+    def busy():  # 頼まれた関数が続くとき
+        time.sleep(0.03)
+        if len(checks) < 3:
+            loop.owner.post(busy)
+
+    def broken():
+        raise KeyError("試験")
+
+    def check():
+        checks.append(time.monotonic())
+        if len(checks) == 3:
+            loop.owner.post(broken)
+        if len(checks) == 4:
+            raise ValueError("check の試験")
+        if len(checks) == 6:  # 待っているときも呼ぶ
+            loop.quit()
+
+    loop.owner.post(busy)
+    loop.run(check)
+    assert len(checks) == 6 and sorted(e.__name__ for e in reported) == [
+        "KeyError",
+        "ValueError",
+    ]
+
+
+def test_loop_quit_before_run_returns_at_once():
+    """run の前に quit を呼んでいれば、run はすぐに終わる（解析を始める前に終えたとき）"""
+    loop = cli.Loop()
+    loop.quit()
+    loop.run(lambda: pytest.fail("check を呼んだ"))
+
+
+# ---------------------------------------------------------------- 進め方（cliflow.Flow）を、ループなしで
+
+
+class FakePort:
+    """Flow が頼んだ操作を記録する（Session の部品で行う cli.Runner の代わり）。文は、cli.Runner と同じく文にして出す"""
+
+    def __init__(self):
+        self.calls = []
+
+    def say(self, text):
+        print(shown(text), flush=True)
+
+    def complain(self, text):
+        print(shown(text), file=sys.stderr, flush=True)
+
+    def submit(self, token, jobs):
+        self.calls.append(("解析", token, [j.index for j in jobs]))
+
+    def clear(self):
+        self.calls.append(("取り消し",))
+
+    def export(self, doc, out, replace):
+        self.calls.append(("出力", doc.label, out.name, [p.name for p in replace]))
+
+    def quit(self):
+        self.calls.append(("終わり",))
+
+
+def new_flow(tmp_path, pages=(2, 1), overwrite=False):
+    """2つのファイル（a.pdf・b.pdf。ページの数は pages）を処理する Flow と、頼んだ操作を記録する FakePort"""
+    (tmp_path / "out").mkdir()
+    docs = [
+        make_doc(tmp_path / f"{name}.pdf", count, i)
+        for i, (name, count) in enumerate(zip("ab", pages))
+    ]
+    names = {d: tmp_path / "out" / f"{d.path.stem}_redacted.pdf" for d in docs}
+    port = FakePort()
+    return cliflow.Flow(port, (), docs, names, overwrite, 0), port, docs, names
+
+
+def test_flow_analyzes_and_exports_files_in_order_without_event_loop(
+    tmp_path, monkeypatch, capsys
+):
+    """進め方（cliflow.Flow）は、Qt のイベントループなしで動かせる。準備ができたら1つ目のファイルの全ページの解析を頼み、
+    全ページの結果が届いたら出力を頼み、出力が終わったら結果を手放して次のファイルに進む。ほかの番号の結果は無視する。
+    Ctrl+C を受け取ると、解析中のファイルの依頼を取り消して止める（番号 3）"""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+    flow, port, (a, _), names = new_flow(tmp_path)
+    flow.prepared(None)
+    ((_, token, indexes),) = port.calls
+    assert indexes == [0, 1]
+    flow.page_done(object(), 0, result([auto()]), None)  # 前のファイルの番号の結果
+    flow.page_done(token, 0, result([auto()]), None)
+    assert len(port.calls) == 1  # まだ全ページの結果が届いていない
+    flow.page_done(token, 1, result([auto()]), None)
+    assert port.calls[-1] == ("出力", "a.pdf", "a_redacted.pdf", [])
+    flow.file_done(a, names[a], report(masked=2), None)
+    flow.release(a)
+    assert all(st.result is None for st in a.pages)
+    (_, token_b, indexes_b) = port.calls[-1]
+    assert indexes_b == [0] and token_b is not token
+    flow.request_stop()
+    flow.check_stop()
+    assert port.calls[-2:] == [("取り消し",), ("終わり",)]
+    assert flow.code == cliflow.EXIT_STOPPED
+    assert capsys.readouterr().out.splitlines() == [
+        "[1／2] a.pdf（2ページ）",
+        "　　1ページ目を解析しました（1／2）",
+        "　　2ページ目を解析しました（2／2）",
+        "　　✓ a_redacted.pdf　墨消しした範囲：2か所",
+        "[2／2] b.pdf（1ページ）",
+        "途中で止めました。残りの1件のファイルは処理していません。",
+        "出力したファイル：1件、出力しなかったファイル：0件、確かめるべきページのあるファイル：0件",
+        f"作業ログ：{worklog.log_dir() / worklog.LOG_NAME}",
+    ]
+
+
+def test_flow_stops_when_preparation_fails(tmp_path, capsys):
+    """起動の準備に失敗したら、解析を頼まずに終える（番号 2）。理由は標準エラー出力に出し、結果のまとめは出さない"""
+    flow, port, _, _ = new_flow(tmp_path)
+    flow.prepared("RuntimeError: x")
+    assert port.calls == [("終わり",)] and flow.code == cliflow.EXIT_NOT_STARTED
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == [
+        "起動の準備ができませんでした。RuntimeError: x"
+    ]
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_flow_skips_file_with_crashed_page_and_existing_output(
+    overwrite, tmp_path, monkeypatch, capsys
+):
+    """解析のプロセスが途中で終了したページのあるファイルは、出力を頼まずに次のファイルに進む。解析のあいだに出力先に
+    同じ名前のファイルができたら、--overwrite がなければ出力を頼まずに終え（番号 1）、あれば、置き換えてよい出力先
+    として出力を頼む"""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+    flow, port, (_, b), names = new_flow(tmp_path, (1, 1), overwrite)
+    names[b].write_bytes(b"other")
+    flow.prepared(None)
+    crashed = review.Failure(
+        review.FailureKind.CRASHED, shown(texts.Common.ANALYSIS_CRASHED)
+    )
+    flow.page_done(port.calls[-1][1], 0, None, crashed)
+    flow.page_done(port.calls[-1][1], 0, result([auto()]), None)
+    lines = capsys.readouterr().out.splitlines()
+    assert (
+        "　　✗ a.pdf：出力しませんでした。1ページ目の解析で、解析のプロセスが途中で終了しました。"
+        in lines
+    )
+    exists = (
+        f"　　✗ b.pdf：出力しませんでした。出力先に同じ名前のファイルがあります（{names[b]}）。"
+        "上書きするときは --overwrite を付けてください。"
+    )
+    if overwrite:
+        assert port.calls[-1] == ("出力", "b.pdf", "b_redacted.pdf", ["b_redacted.pdf"])
+        assert flow.code is None and exists not in lines
+    else:
+        assert port.calls[-1] == ("終わり",) and flow.code == cliflow.EXIT_NOT_EXPORTED
+        assert exists in lines
 
 
 def test_english_output_has_no_japanese(gui_env, scan, named, forms, out, capsys):
@@ -550,9 +994,13 @@ def test_english_output_has_no_japanese(gui_env, scan, named, forms, out, capsys
 
 
 def test_command_line_in_its_own_process(scan, tmp_path):
-    """別のプロセスで、本物の解析のプロセスを使って出力する。画面の部品（QtWidgets）は読み込まない"""
+    """別のプロセスで、本物の解析のプロセスを使って出力する。Qt（PySide6・shiboken6）は読み込まない。新しい設定のファイルが
+    なく、前のバージョンの設定のファイルがあっても、設定のファイルを書かない（移すのは画面の起動のとき）"""
     forms = tmp_path / "forms"
     install_bundled(forms)
+    ini = tmp_path / "roaming" / "SumikeshiStudio" / "SumikeshiStudio.ini"
+    ini.parent.mkdir(parents=True)
+    ini.write_text("[ui]\nlanguage=en\n", encoding="utf-8")
     out = tmp_path / "out"
     out.mkdir()
     script = tmp_path / "run_cli.py"
@@ -561,14 +1009,15 @@ def test_command_line_in_its_own_process(scan, tmp_path):
         "from sumikeshi_studio import cli\n"
         "if __name__ == '__main__':\n"
         "    code = cli.run(sys.argv[1:])\n"
-        "    print('QtWidgets loaded:', 'PySide6.QtWidgets' in sys.modules)\n"
+        "    qt = sorted(m for m in sys.modules if m.split('.')[0] in ('PySide6', 'shiboken6'))\n"
+        "    print('Qt loaded:', qt)\n"
         "    sys.exit(code)\n",
         encoding="utf-8",
     )
     page = scan("2027bun_01", filled=True)
     env = os.environ | {
         "LOCALAPPDATA": str(tmp_path / "appdata"),
-        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "APPDATA": str(tmp_path / "roaming"),
         "SUMIKESHI_STUDIO_ANALYSIS_PROCESSES": "1",
     }
     done = subprocess.run(
@@ -593,9 +1042,124 @@ def test_command_line_in_its_own_process(scan, tmp_path):
     )
     assert done.returncode == 0, done.stdout + done.stderr
     lines = done.stdout.splitlines()
-    assert lines[-1] == "QtWidgets loaded: False"
+    assert lines[-1] == "Qt loaded: []"
+    assert [p.name for p in ini.parent.iterdir()] == [ini.name]
     assert f"　　✓ {page.stem}_redacted.pdf　墨消しした範囲：10か所" in lines
     assert (out / f"{page.stem}_redacted.pdf").exists()
+
+
+# 別のプロセスで、起動のときの部品の確認（nativecheck.check_at_start）を置き換えてコマンドラインを動かす。確認を呼んだ
+# ときに、確認する部品（ツールが使う、署名のない14個）に当たるモジュールのうち、読み込み済みのものを書き、どの部品も
+# 上限まで止められたとして返す。部品に当たるモジュールは、部品の site-packages からのパスの最初の段（numpy・PIL・cv2・
+# shapely・pyclipper・psutil・pypdfium2_raw）で見分ける
+START_ORDER = """
+import json, sys
+from pathlib import Path, PurePosixPath
+from sumikeshi_studio import cli, nativecheck
+packages = {PurePosixPath(p).parts[0].removesuffix(".libs")
+            for p in nativecheck.UNSIGNED_FILES if nativecheck.used_name(p)}
+seen = []
+real = nativecheck.check_at_start
+now = [0.0]
+
+def clock():
+    now[0] += 30
+    return now[0]
+
+def check(say):
+    seen.append(sorted(m for m in sys.modules if m.split(".")[0] in packages))
+    return real(say, lambda path: nativecheck.POLICY_BLOCKED, wait=lambda s: None,
+                clock=clock, site=Path(sys.argv[1]))
+
+nativecheck.check_at_start = check
+sys.argv = ["sumikeshi-cli", *sys.argv[2:]]
+try:
+    cli.main()
+except SystemExit as e:
+    code = e.code
+print(json.dumps({"code": code, "seen": seen}))
+"""
+
+
+def test_command_line_checks_parts_before_loading_them(named, forms, out, tmp_path):
+    """コマンドラインは、起動のときの部品の確認を、入力（PDF と画像）を開くより前に行い、そのときまでに確認する部品に
+    当たるモジュールを読み込まない（開く処理は、numpy・OpenCV・Pillow・PDFium を読み込む）。上限まで止められたら、
+    どのファイルも開かずに、起動の準備の失敗の文を標準エラー出力に出し、番号 2 で終える"""
+    image = tmp_path / "in" / "scan.png"
+    Image.new("L", (200, 300), 255).save(image)
+    env = os.environ | {
+        "LOCALAPPDATA": str(tmp_path / "appdata"),
+        "APPDATA": str(tmp_path / "roaming"),
+    }
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", START_ORDER, str(tmp_path / "site"), *map(str, named),
+         str(image), "--out", str(out), "--forms", str(forms), "--language", "ja"],
+        capture_output=True, text=True, encoding="utf-8", env=env, timeout=300,
+        check=False,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stdout + done.stderr
+    got = json.loads(done.stdout.splitlines()[-1])
+    assert got == {"code": cliflow.EXIT_NOT_STARTED, "seen": [[]]}, done.stderr
+    err = done.stderr.splitlines()
+    assert err[-1].startswith(
+        "起動の準備ができませんでした。少し待ってから、ツールを起動し直してください。"
+        "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（"
+    )
+    assert "Windows に止められた部品（14個）を、読み込み直しています（1回目）…" in err
+    assert done.stdout.splitlines()[:-1] == [] and list(out.iterdir()) == []
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows のコンソールの Ctrl+C は、試験用の仮想マシンで確かめる",
+)
+def test_ctrl_c_in_its_own_process_ends_with_3_and_leaves_no_process(scan, tmp_path):
+    """別のプロセスで、本物の解析のプロセスを使って出力している途中（1つ目のファイルの解析中）に SIGINT（Ctrl+C）を
+    送ると、そのファイルを出力せずに番号 3 で終わる。解析のプロセスは残らず、出力先には何も書かない"""
+    import psutil
+
+    forms = tmp_path / "forms"
+    install_bundled(forms)
+    out = tmp_path / "out"
+    out.mkdir()
+    pages = [scan("2027bun_01", filled=True), scan("2026bun_04"), scan("2026bun_06")]
+    env = os.environ | {
+        "LOCALAPPDATA": str(tmp_path / "appdata"),
+        "APPDATA": str(tmp_path / "roaming"),
+        "SUMIKESHI_STUDIO_ANALYSIS_PROCESSES": "1",
+    }
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-m", "sumikeshi_studio.cli", *map(str, pages),
+         "--out", str(out), "--forms", str(forms), "--language", "ja"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+        env=env,
+    )  # fmt: skip
+    children: set[int] = set()
+    lines = []
+    try:
+        for line in proc.stdout:
+            lines.append(line.rstrip("\n"))
+            if line.startswith("[1／3]"):  # 1つ目のファイルの解析を頼んだ
+                children = {
+                    c.pid for c in psutil.Process(proc.pid).children(recursive=True)
+                }
+                proc.send_signal(signal.SIGINT)
+                break
+        rest, err = proc.communicate(timeout=300)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    lines += rest.splitlines()
+    assert proc.returncode == 3, "\n".join(lines) + err
+    assert "途中で止めました。残りの3件のファイルは処理していません。" in lines
+    assert children  # 解析のプロセスが動いていた
+    end = time.time() + 30
+    while left := [pid for pid in children if psutil.pid_exists(pid)]:
+        if all(psutil.Process(pid).status() == psutil.STATUS_ZOMBIE for pid in left):
+            break
+        assert time.time() < end, f"解析のプロセスが残った：{left}"
+        time.sleep(0.1)
+    assert list(out.iterdir()) == []
 
 
 def test_module_entry_point_reports_not_exported(scan, tmp_path):
@@ -610,7 +1174,7 @@ def test_module_entry_point_reports_not_exported(scan, tmp_path):
     existing.write_bytes(b"old")
     env = os.environ | {
         "LOCALAPPDATA": str(tmp_path / "appdata"),
-        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "APPDATA": str(tmp_path / "roaming"),
         "SUMIKESHI_STUDIO_ANALYSIS_PROCESSES": "1",
     }
     done = subprocess.run(
@@ -619,7 +1183,7 @@ def test_module_entry_point_reports_not_exported(scan, tmp_path):
         capture_output=True, text=True, encoding="utf-8", env=env, timeout=600,
         check=False,
     )  # fmt: skip
-    assert done.returncode == cli.EXIT_NOT_EXPORTED == 1, done.stdout + done.stderr
+    assert done.returncode == cliflow.EXIT_NOT_EXPORTED == 1, done.stdout + done.stderr
     assert existing.read_bytes() == b"old"
     assert "出力先に同じ名前のファイルがあります" in done.stdout
 
@@ -652,7 +1216,7 @@ def test_self_drawing_page_fails_only_that_page(forms, out, tmp_path):
 
     env = os.environ | {
         "LOCALAPPDATA": str(tmp_path / "appdata"),
-        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "APPDATA": str(tmp_path / "roaming"),
         "SUMIKESHI_STUDIO_ANALYSIS_PROCESSES": "1",
     }
     done = subprocess.run(
@@ -662,7 +1226,9 @@ def test_self_drawing_page_fails_only_that_page(forms, out, tmp_path):
         check=False, preexec_fn=limit,
     )  # fmt: skip
     text = done.stdout + done.stderr
-    assert done.returncode == cli.EXIT_NOT_EXPORTED, text  # シグナルで終わっていない
+    assert done.returncode == cliflow.EXIT_NOT_EXPORTED, (
+        text
+    )  # シグナルで終わっていない
     lines = done.stdout.splitlines()
     assert "（2ページ）" in text, text
     assert "　　1ページ目を解析しました（1／2）" in lines, text

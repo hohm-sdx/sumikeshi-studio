@@ -6,7 +6,8 @@
 - parse_errors：PowerShell 7（pwsh）の構文の解析（[System.Management.Automation.Language.Parser]::ParseFile）の誤り。
   pwsh がなければ使えない（PWSH が None。テストは PWSH_MISSING を理由に飛ばす）
 - ps7_syntax：Windows に標準で入っている Windows PowerShell 5.1 にない、PowerShell 7 で足された演算子（文字列とコメントの外）
-- run_json：pwsh でスクリプトの文を動かし、出力の JSON を読む（関数を、作った値で動かして確かめるため）
+- run_json：pwsh でスクリプトの文を動かし、出力の JSON を読む（関数を、作った値で動かして確かめるため）。pwsh_env は、
+  そのときの環境変数
 - shadowed：関数が、スクリプト全体の変数を、同じ名前の引数か代入で隠している所（pwsh の構文の解析で調べる）
 """
 
@@ -173,13 +174,9 @@ def shadowed(paths: list[Path], work: Path) -> list[str]:
     return sorted(run_json(SHADOWED, work, [str(p) for p in paths]))
 
 
-def run_json(text: str, work: Path, args: list[str] | None = None):
-    """pwsh で text のスクリプトを args を付けて動かし、標準出力の JSON を読んで返す。work は、スクリプトと pwsh の設定・
-    キャッシュを置くフォルダ（利用者のフォルダに書かせないため）"""
-    work.mkdir(parents=True, exist_ok=True)
-    script = work / "script.ps1"
-    script.write_text(text, "utf-8")
-    env = {
+def pwsh_env(work: Path) -> dict[str, str]:
+    """pwsh を動かす環境変数（設定・キャッシュを work に置き、利用者のフォルダに書かせない。通信しない）"""
+    return {
         **os.environ,
         "POWERSHELL_TELEMETRY_OPTOUT": "1",
         "POWERSHELL_UPDATECHECK": "Off",
@@ -188,6 +185,15 @@ def run_json(text: str, work: Path, args: list[str] | None = None):
         "XDG_CACHE_HOME": str(work / "cache"),
         "XDG_DATA_HOME": str(work / "data"),
     }
+
+
+def run_json(text: str, work: Path, args: list[str] | None = None):
+    """pwsh で text のスクリプトを args を付けて動かし、標準出力の JSON を読んで返す。work は、スクリプトと pwsh の設定・
+    キャッシュを置くフォルダ（利用者のフォルダに書かせないため）"""
+    work.mkdir(parents=True, exist_ok=True)
+    script = work / "script.ps1"
+    script.write_text(text, "utf-8")
+    env = pwsh_env(work)
     out = subprocess.run(
         [PWSH, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(script)]
         + (args or []),

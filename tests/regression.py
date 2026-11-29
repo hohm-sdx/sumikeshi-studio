@@ -45,7 +45,7 @@ from scan import (
 )
 from userforms import bundled_forms, install_bundled, make_r8, write_form
 
-from sumikeshi_studio import formstore, imaging, ocr, pipeline
+from sumikeshi_studio import formstore, i18n, imaging, ocr, pipeline, wording
 
 HERE = Path(__file__).resolve().parent
 FORMS = [
@@ -206,11 +206,22 @@ def form_label(spec: formstore.FormSpec) -> str:
     return f"{spec.id} r{spec.revision}"
 
 
+def note_in_japanese(res: pipeline.PageResult) -> str:
+    """注記を、日本語の文にする（記録は、注記を日本語の文で持つ。画面の言語によらず、記録と比べられるようにする）"""
+    language = i18n.language()
+    i18n.set_language(i18n.JA)
+    try:
+        text = wording.note_text(res.notes)
+        return i18n.render(text) if text is not None else ""
+    finally:
+        i18n.set_language(language)
+
+
 def to_record(res: pipeline.PageResult) -> dict:
     """解析の結果を、記録と同じ形にする"""
     record = {
         "form": str(res.form),
-        "note": res.note,
+        "note": note_in_japanese(res),
         "quarter_turns": res.quarter_turns,
         "confident": res.orientation_confident,
         "skew": round(res.skew, 3),

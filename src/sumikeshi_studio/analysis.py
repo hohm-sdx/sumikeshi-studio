@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """解析のプロセスで動かす関数と、解析の依頼
 
-墨消しの画面は、ページの解析を別のプロセス（解析のプロセス）に頼む（workers.Analyzer）。
+墨消しの画面は、ページの解析を別のプロセス（解析のプロセス）に頼む（backend.Analyzer）。
 画面のプロセスが重いライブラリを読み込まずに関数を指定できるよう、このモジュールは上部で
 標準ライブラリだけを読み込む。重いモジュールは、解析のプロセスで関数が呼ばれたときに読み込む。
 上部で標準ライブラリだけを読み込むことは、tests/test_structure.py が確かめる。
 
 解析のプロセスで動く関数は、このモジュールの configure・prepare・analyze・mask_page・redraw・build_form・
-move_ranges・line_match_default・check_page・read_title だけ（出力の墨消しの export.mask_page も、ここの mask_page を通す）。依頼は call_in で包み、
-画面のプロセスの言語にしてから動かす（workers.Analyzer）。
+move_ranges・line_match_default・check_page・read_title だけ（出力の墨消しの export.mask_page も、ここの mask_page を通す）。依頼は
+call_guarded で包んで動かす（backend.Analyzer）。解析のプロセスでは文にしない（例外と注記は文の型で返し、画面のプロセスが
+文にする）ので、画面の言語は渡さない。
 """
 
 import os
@@ -44,17 +45,12 @@ class AnalysisJob:
 NATIVE_EXCEPTION_EXIT = 3
 
 
-def call_in(language: str, fn, *args):
-    """画面の言語を language にしてから fn(*args) を呼ぶ
+def call_guarded(fn, *args):
+    """fn(*args) を呼ぶ。backend.Analyzer は、解析のプロセスへの依頼をすべてこれで包む
 
-    解析のプロセスで作る文（ページの注記、様式を保存する前の確認の文など）を、画面のプロセスと同じ言語にするため、
-    workers.Analyzer は解析のプロセスへの依頼をすべてこれで包み、依頼を出す時の言語を渡す。
     fn が、Windows の例外から作られた OSError（native_exception）を出したら、異常終了の記録に書いて、このプロセスを
     終わらせる（呼んだ側には、解析のプロセスが途中で終わったことが届き、ほかの異常終了と同じに扱う）。
     """
-    from . import i18n
-
-    i18n.set_language(language)
     try:
         return fn(*args)
     except OSError as e:
@@ -172,9 +168,9 @@ def build_form(
     small = formcheck.make_template(base, base_is_work, rects)
     ok, buf = cv2.imencode(".png", small)
     if not ok:
-        from .i18n import tr
+        from .texts import Forms
 
-        raise ValueError(tr("見本の画像を PNG にできませんでした"))
+        raise formcheck.TemplateError(Forms.TEMPLATE_PNG_FAILED)
     check = formcheck.check_template(
         small, base, base_is_work, others, spec, engine or ocr.Engine.RAPIDOCR
     )

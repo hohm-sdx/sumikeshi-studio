@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """起動の画面のテスト（表示なしで動かす）。共通のフィクスチャは tests/conftest.py に、補助の関数は tests/gui.py にある"""
 
+import json
 import sys
 import threading
 
 import pytest
+from conftest import note_shown, shown
 from gui import (
     Qt,
     QtCore,
@@ -26,17 +28,17 @@ from gui import (
 from userforms import install_bundled
 
 from sumikeshi_studio import (
-    APP_NAME,
     __version__,
     app,
     datadir,
     forminstall,
     formsave,
-    formstext,
+    formspresenter,
     formstore,
     i18n,
     launcher,
     prefs,
+    texts,
     version,
     widgets,
 )
@@ -49,27 +51,13 @@ def settled(lw) -> bool:
     return not lw.folder_task and not lw.loading
 
 
-def test_settings_file_can_be_replaced_by_environment(gui_env, tmp_path, monkeypatch):
-    """環境変数 SUMIKESHI_STUDIO_SETTINGS があれば、設定はそのパスのファイルに読み書きし、利用者の設定のファイルには
-    書かない（Windows の上の自動の確認で、利用者の様式のフォルダの設定を変えないため）"""
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, "利用者のフォルダ")
-    ini = tmp_path / "試験の設定" / "設定.ini"
-    monkeypatch.setenv(prefs.SETTINGS_ENV, str(ini))
-    assert prefs.settings().value(prefs.FORMS_FOLDER_KEY) is None
-    replaced = prefs.settings()
-    replaced.setValue(prefs.FORMS_FOLDER_KEY, "試験のフォルダ")
-    replaced.sync()
-    assert ini.is_file()
-    assert prefs.settings().value(prefs.FORMS_FOLDER_KEY) == "試験のフォルダ"
-    monkeypatch.delenv(prefs.SETTINGS_ENV)
-    assert prefs.settings().value(prefs.FORMS_FOLDER_KEY) == "利用者のフォルダ"
-
-
 def test_launcher_lists_forms_and_remembers_use_here(new_launcher, tmp_path):
     """起動の画面に様式の一覧と「使う」を出す。チェックを外すと、確認のメッセージに答えてから利用者ごとの
     設定に覚え、次の起動でも使う"""
     lw = new_launcher()
-    assert lw.windowTitle() == APP_NAME  # ウィンドウの題名はツールの名前
+    assert (
+        lw.windowTitle() == texts.Common.APP_NAME.ja
+    )  # ウィンドウの題名はツールの名前
     # 様式の既定の場所には、配布用パッケージの3様式をコピーしてある（conftest.gui_env。保存の記録がないので、名前の下は空）
     assert [r[0] for r in lw.rows] == ["nta-hoken-r8", "nta-kihai-r8", "nta-fuyou-r9"]
     assert [lw.row_texts(r) for r in range(3)] == [
@@ -85,7 +73,9 @@ def test_launcher_lists_forms_and_remembers_use_here(new_launcher, tmp_path):
     assert lw.open_button.isEnabled() and lw.forms_button.isEnabled()
     assert lw.open_button.isDefault()  # 主なボタン
     assert not lw.default_button.isEnabled()
-    assert lw.summary_label.text() == formstext.summary_text(lw.loaded, False, 3)
+    assert lw.summary_label.text() == shown(
+        formspresenter.summary_text(lw.loaded, False, 3)
+    )
     table.item(1, 2).setCheckState(Qt.CheckState.Unchecked)
     assert lw.shown[-1] == "「使う」のチェックを外しますか？"
     assert prefs.forms_off() == {"nta-kihai-r8"}
@@ -144,7 +134,7 @@ def test_launcher_blocks_blackout_until_forms_are_readable(
     )
     lw.table.item(row, 2).setCheckState(Qt.CheckState.Unchecked)
     assert lw.open_button.isEnabled() and lw.status.text() == ""
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(tmp_path / "つながらない"))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(tmp_path / "つながらない"))
     lw.reload()
     wait(lw, lambda: not lw.loading)
     assert lw.status.text().startswith("様式のフォルダを読めないため")
@@ -158,18 +148,38 @@ def test_launcher_blocks_blackout_until_forms_are_readable(
     assert lw.open_button.isEnabled()
 
 
+def test_unreadable_form_row_shows_name_read_from_file(new_launcher):
+    """読めない様式の一覧の行は、ファイルから様式の名前を読めれば、その名前を出す（読めなければ、ファイルの名前。
+    test_launcher_blocks_blackout_until_forms_are_readable）"""
+    base = json.loads((formstore.BUNDLED_DIR / "nta-hoken-r8.json").read_text("utf-8"))
+    spec = dict(
+        base, id="u-newer", name="新しい版で保存した様式", image="u-newer-r1.png"
+    )
+    spec["format"] = formstore.FORMAT + 1  # 新しいバージョンのツールで保存した様式
+    folder = formstore.default_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "u-newer.json").write_text(json.dumps(spec, ensure_ascii=False), "utf-8")
+    lw = new_launcher()
+    row = [r[0] for r in lw.rows].index("u-newer")
+    name, saved, state = lw.row_texts(row)
+    assert (name, saved) == ("新しい版で保存した様式", "")
+    assert state.startswith(
+        "✕ 読めません（新しいバージョンのツールで保存された様式です"
+    )
+
+
 def test_reset_folder_can_be_cancelled(new_launcher, tmp_path, monkeypatch):
     """既定の場所に戻すときの確認のメッセージで「戻さない」を選ぶと、様式のフォルダは変わらない"""
     folder = tmp_path / "共有の様式"
     folder.mkdir()
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(folder))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(folder))
     lw = new_launcher()
     asked = []
     monkeypatch.setattr(widgets, "confirm", lambda *a, **k: asked.append(a) or False)
     lw.reset_folder()
     wait(lw, lambda: settled(lw))
     assert asked[0][4:] == ("既定の場所に戻す", "戻さない")
-    assert prefs.settings().value(prefs.FORMS_FOLDER_KEY) == str(folder)
+    assert prefs.value(prefs.FORMS_FOLDER_KEY) == str(folder)
 
 
 # ---- 様式のフォルダを替えたとき（「変更」と「既定の場所に戻す」）
@@ -203,7 +213,7 @@ def test_add_samples_button_when_no_forms(new_launcher, tmp_path, monkeypatch):
     「入れる」）、入れると答えたら様式のフォルダに入れて読み直す。「入れない」なら何もしない"""
     empty = tmp_path / "空"
     empty.mkdir()
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(empty))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(empty))
     asked = record(monkeypatch, "confirm", False)
     lw = new_launcher()
     button = lw.samples_button
@@ -224,7 +234,9 @@ def test_add_samples_button_when_no_forms(new_launcher, tmp_path, monkeypatch):
     assert len(asked) == 1
     asked.clear()
     lw.add_samples()
-    text, info = formstext.samples_question(empty, forminstall.sample_items())
+    text, info = shown(
+        formspresenter.samples_question(empty, forminstall.sample_items())
+    )
     assert asked == [(text, info, "入れる", "入れない", True, {})]
     assert info.splitlines() == [
         "・保険料控除申告書（令和8年分）",
@@ -244,7 +256,7 @@ def test_all_users_first_start_offers_samples(new_launcher, tmp_path, monkeypatc
     入れるかを尋ねる。答えにかかわらず、次からは尋ねない。展開した場所で使う形では尋ねない"""
     empty = tmp_path / "空"
     empty.mkdir()
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(empty))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(empty))
     asked = record(monkeypatch, "confirm", False)
     monkeypatch.setattr(datadir, "per_user_install", lambda: None)
     lw = (
@@ -256,7 +268,7 @@ def test_all_users_first_start_offers_samples(new_launcher, tmp_path, monkeypatc
     lw.after_first_load()
     assert asked == [
         (
-            *formstext.samples_question(empty, forminstall.sample_items()),
+            *shown(formspresenter.samples_question(empty, forminstall.sample_items())),
             "入れる",
             "入れない",
             True,
@@ -294,7 +306,7 @@ def test_all_users_start_tells_per_user_install_exists(new_launcher, monkeypatch
     assert messages == [
         (
             f"このアカウントには、自分だけの墨消しスタジオもあります（{folder}）。",
-            formstext.MIXED_INFO,
+            shown(texts.Forms.MIXED_INFO),
             {},
         )
     ]
@@ -304,7 +316,7 @@ def test_add_samples_failure_is_shown(new_launcher, tmp_path, monkeypatch):
     """サンプルの様式を入れられなければ、理由を示し、様式のない状態のまま（途中まで入れた分は消す）"""
     empty = tmp_path / "空"
     empty.mkdir()
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(empty))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(empty))
     record(monkeypatch, "confirm", True)
     messages = record(monkeypatch, "message")
 
@@ -340,8 +352,8 @@ def test_changing_to_empty_folder_asks_to_copy(
     old = formstore.default_folder()
     lw.choose_folder()
     wait(lw, lambda: settled(lw))
-    assert asked == [(*formstext.copy_question(False, old, new, 3), {})]
-    folder = prefs.settings().value(prefs.FORMS_FOLDER_KEY)
+    assert asked == [(*shown(formspresenter.copy_question(False, old, new, 3)), {})]
+    folder = prefs.value(prefs.FORMS_FOLDER_KEY)
     if answer == 0:
         assert folder == str(new) and json_names(new) == BUNDLED_JSON
         assert [r[0] for r in lw.rows] == [
@@ -371,8 +383,10 @@ def test_changing_to_folder_with_forms_tells_it_is_used(
     lw.choose_folder()
     wait(lw, lambda: settled(lw))
     assert asked == []
-    assert said == [(*formstext.switched_text(formstore.default_folder(), new, 4), {})]
-    assert prefs.settings().value(prefs.FORMS_FOLDER_KEY) == str(new)
+    assert said == [
+        (*shown(formspresenter.switched_text(formstore.default_folder(), new, 4)), {})
+    ]
+    assert prefs.value(prefs.FORMS_FOLDER_KEY) == str(new)
 
 
 @pytest.mark.parametrize("case", ["no-forms", "inside", "outside", "same"])
@@ -391,14 +405,14 @@ def test_changing_folder_without_question(case, new_launcher, tmp_path, monkeypa
         "same": current,
     }[case]
     new.mkdir(exist_ok=True)
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(current))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(current))
     choose_to(monkeypatch, new)
     asked, said = record(monkeypatch, "choose"), record(monkeypatch, "message")
     lw = new_launcher()
     lw.choose_folder()
     wait(lw, lambda: settled(lw))
     assert asked == [] and said == []
-    assert prefs.settings().value(prefs.FORMS_FOLDER_KEY) == str(new)
+    assert prefs.value(prefs.FORMS_FOLDER_KEY) == str(new)
     assert json_names(new) == (BUNDLED_JSON if case == "same" else [])  # コピーしない
 
 
@@ -419,12 +433,12 @@ def test_copy_failure_keeps_previous_folder(new_launcher, tmp_path, monkeypatch)
     wait(lw, lambda: settled(lw))
     assert said == [
         (
-            formstext.COPY_FAILED,
+            shown(texts.Forms.COPY_FAILED),
             "PermissionError: [Errno 13] アクセスが拒否されました",
             {"warning": True},
         )
     ]
-    assert prefs.settings().value(prefs.FORMS_FOLDER_KEY) is None
+    assert prefs.value(prefs.FORMS_FOLDER_KEY) is None
     assert lw.folder_label.text().endswith("（既定の場所）") and len(lw.rows) == 3
 
 
@@ -435,7 +449,7 @@ def test_reset_folder_messages(new_launcher, tmp_path, monkeypatch):
     current = tmp_path / "共有"
     install_bundled(current)
     default = formstore.default_folder()
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(current))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(current))
     confirmed = record(monkeypatch, "confirm", True)
     asked = record(monkeypatch, "choose", 0)
     lw = new_launcher()
@@ -444,38 +458,40 @@ def test_reset_folder_messages(new_launcher, tmp_path, monkeypatch):
     wait(lw, lambda: settled(lw))
     assert asked == []
     assert confirmed[0][:4] == (
-        formstext.RESET_QUESTION,
-        formstext.reset_info(default, current, 3),
+        shown(texts.Forms.RESET_QUESTION),
+        shown(formspresenter.reset_info(default, current, 3)),
         "既定の場所に戻す",
         "戻さない",
     )
-    assert prefs.settings().value(prefs.FORMS_FOLDER_KEY) is None
+    assert prefs.value(prefs.FORMS_FOLDER_KEY) is None
     # 既定の場所に様式がなく、今のフォルダに様式がある：コピーして戻す
     for p in default.iterdir():
         p.unlink()
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(current))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(current))
     lw.reload()
     wait(lw, lambda: settled(lw))
     lw.reset_folder()
     wait(lw, lambda: settled(lw))
-    assert asked == [(*formstext.copy_question(True, current, default, 3), {})]
+    assert asked == [
+        (*shown(formspresenter.copy_question(True, current, default, 3)), {})
+    ]
     assert len(confirmed) == 1
-    assert prefs.settings().value(prefs.FORMS_FOLDER_KEY) is None
+    assert prefs.value(prefs.FORMS_FOLDER_KEY) is None
     assert json_names(default) == BUNDLED_JSON and len(lw.rows) == 3
     # 今のフォルダにも様式がない：今までの確認のメッセージ
     empty = tmp_path / "空"
     empty.mkdir()
     for p in default.iterdir():
         p.unlink()
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(empty))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(empty))
     lw.reload()
     wait(lw, lambda: settled(lw))
     lw.reset_folder()
     wait(lw, lambda: settled(lw))
     assert len(asked) == 1
     assert confirmed[1][:2] == (
-        formstext.RESET_QUESTION,
-        formstext.reset_info(default, empty, 0),
+        shown(texts.Forms.RESET_QUESTION),
+        shown(formspresenter.reset_info(default, empty, 0)),
     )
 
 
@@ -529,16 +545,34 @@ def test_launcher_reads_forms_in_background(new_launcher, monkeypatch):
 
 def test_launcher_state_when_preparation_failed(new_launcher):
     """起動の準備に失敗したら、準備の状態のラベルと一覧の下の文で知らせ、開くボタンは押せるままにする（開くときに
-    知らせる）。状態ごとの文と押せるかは、test_formstext.py の test_launcher_conditions で確かめる"""
+    知らせる）。状態ごとの文と押せるかは、test_formspresenter.py の test_launcher_conditions で確かめる"""
     lw = new_launcher()
     lw.session.error = "解析のプロセスを起動できませんでした。"
     lw.update_state()
-    text, _ = formstext.ready_status(lw.session.error, True)
+    text, _ = shown(formspresenter.ready_status(lw.session.error, True))
     assert (lw.ready_label.text(), lw.ready_label.tone) == (text, widgets.Tone.ERROR)
-    assert lw.status.text() == formstext.status_message(
-        lw.loaded, False, lw.session.error
+    assert lw.status.text() == shown(
+        formspresenter.status_message(lw.loaded, False, lw.session.error)
     )
     assert lw.open_button.isEnabled()
+
+
+def test_launcher_shows_retrying_parts_while_preparing(new_launcher):
+    """起動の準備で、止められた部品を読み込み直しているあいだは、準備の状態のラベル（「準備しています…」の所）に、
+    その文を出す。準備が終わったら、今の表示に戻す"""
+    lw = new_launcher()
+    session = lw.session
+    session.ready = False
+    session._progress(texts.Common.PARTS_RETRYING(count=2, attempt=3))
+    lw.qapp.processEvents()
+    assert lw.ready_label.text() == (
+        "Windows に止められた部品（2個）を、読み込み直しています（3回目）…"
+    )
+    assert lw.ready_label.tone is widgets.Tone.NEUTRAL
+    session._preloaded(None)
+    lw.qapp.processEvents()
+    assert lw.ready_label.text() == "✓ 準備ができました"
+    assert session.preparing is None
 
 
 def test_launcher_shows_version_and_readiness(new_launcher, tmp_path, monkeypatch):
@@ -553,9 +587,9 @@ def test_launcher_shows_version_and_readiness(new_launcher, tmp_path, monkeypatc
         "Sumikeshi Studio 0.1.0\r\nBuilt: 2026-11-24\r\n", "utf-8-sig"
     )
     monkeypatch.setattr(sys, "base_prefix", str(python))
-    assert version.version_label() == f"バージョン {__version__}"
+    assert shown(version.version_label()) == f"バージョン {__version__}"
     i18n.set_language(i18n.EN)
-    assert version.version_label() == f"Version {__version__}"
+    assert shown(version.version_label()) == f"Version {__version__}"
 
 
 def test_open_files_from_launcher(new_launcher, files, monkeypatch):
@@ -639,9 +673,9 @@ def test_focus_returns_to_open_button_after_child_closes(new_launcher, monkeypat
 def test_saved_language(gui_env):
     """起動の画面で選んだ言語を設定から読む。選んでいない・知らない値なら None（Windows の表示の言語に合わせる）"""
     assert prefs.saved_language() is None
-    prefs.settings().setValue(prefs.LANGUAGE_KEY, i18n.EN)
+    prefs.set_value(prefs.LANGUAGE_KEY, i18n.EN)
     assert prefs.saved_language() == i18n.EN
-    prefs.settings().setValue(prefs.LANGUAGE_KEY, "fr")
+    prefs.set_value(prefs.LANGUAGE_KEY, "fr")
     assert prefs.saved_language() is None
 
 
@@ -980,7 +1014,7 @@ def test_blackout_screen_opens_from_launcher_and_returns(new_launcher, files):
     win.shown, win.qapp = lw.shown, lw.qapp
     open_and_wait(win, [files[0]])
     assert win.pages[0].result.form == "様式不明"  # 扶養控除等申告書を使わない
-    assert win.pages[0].result.note
+    assert note_shown(win.pages[0].result)
     assert "使う様式：2　✕ この PC で使わない様式：1" in win.status.text()
     win.close()
     assert lw.isVisible() and lw.child is None

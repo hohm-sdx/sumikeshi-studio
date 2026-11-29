@@ -27,12 +27,20 @@ $Here = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $env:TEMP
 
 # 出す文の言語。ツールと同じ順に決める：環境変数 SUMIKESHI_STUDIO_LANGUAGE、ツールの起動の画面で選んだ言語（設定の
-# ファイルの [ui] の language）、Windows の表示の言語。管理者権限の段階は、起動し直す前に決めた言語を受け取る
+# ファイル settings.json の ui/language。settings.json がなければ、前のバージョンの設定のファイル SumikeshiStudio.ini の [ui] の
+# language。settings.json があって読めなければ、前のバージョンの設定のファイルは読まない）、Windows の表示の言語。管理者権限の
+# 段階は、起動し直す前に決めた言語を受け取る
 function Get-SavedLanguage {
-    $Ini = Join-Path $env:APPDATA "SumikeshiStudio\SumikeshiStudio.ini"
+    $Dir = Join-Path $env:APPDATA "SumikeshiStudio"
+    $Json = Join-Path $Dir "settings.json"
     try {
+        if (Test-Path -LiteralPath $Json) {
+            $Value = ([IO.File]::ReadAllText($Json, [Text.Encoding]::UTF8) | ConvertFrom-Json -ErrorAction Stop).'ui/language'
+            if ($Value -is [string] -and $Value -cin @("ja", "en")) { return $Value }
+            return $null
+        }
         $Section = ""
-        foreach ($Line in Get-Content -LiteralPath $Ini -Encoding UTF8 -ErrorAction Stop) {
+        foreach ($Line in Get-Content -LiteralPath (Join-Path $Dir "SumikeshiStudio.ini") -Encoding UTF8 -ErrorAction Stop) {
             $Line = $Line.Trim()
             if ($Line -match '^\[(.*)\]$') { $Section = $Matches[1]; continue }
             if ($Section -eq "ui" -and $Line -match '^language\s*=\s*"?(ja|en)"?$') { return $Matches[1] }
@@ -64,7 +72,7 @@ function Test-SamePathQuietly([string]$A, [string]$B) {
     try { return Test-SamePath $A $B } catch { return $false }
 }
 
-# 起動の画面で選んだ様式のフォルダ（Read-FormsFolder の値。選んでいなければ ""、読めなければ $null）の場所の種類。DefaultForms は既定の場所。
+# 起動の画面で選んだ様式のフォルダ（Get-SavedFormsFolder の値。選んでいなければ ""、読めなければ $null）の場所の種類。DefaultForms は既定の場所。
 # データを削除するかを尋ねる前に出す文と、問いの文を選ぶ。"default"：選んでいないか既定の場所、"inside"：データか設定の
 # フォルダ（またはその中）で、データと一緒に削除される、"outside"：その外で、削除しない、"unknown"：読めない
 function Get-FormsPlace($Forms, [string]$DefaultForms, [string]$Data, [string]$Settings) {
@@ -107,7 +115,7 @@ function Get-ToolUsers([string]$Folder, [switch]$AllUsers) {
     return @($Users | Sort-Object -Unique)
 }
 
-# 設定のファイル（Qt の QSettings が書く .ini）の値を、Qt と同じ決まりで読む。読むのは、Qt が文字列を書くときの形だけ：
+# 前のバージョンの設定のファイル（Qt の QSettings が書いた .ini）の値を、Qt と同じ決まりで読む。読むのは、Qt が文字列を書くときの形だけ：
 # \ の後の a b f n r t v " ? ' \ を1文字に戻す。" で囲んだ部分はそのまま（Qt は、カンマ・セミコロン・= か前後の空白を含む
 # 値を " で囲む）。" で囲んでいない値は末尾の空白を除く。先頭の @@ は @ にする（Qt は @ で始まる文字列の前に @ を足す）。
 # ほかの形（\x などのエスケープ、" の外のカンマ・セミコロン、閉じていない "、@ で始まるほかの値）なら $null
@@ -142,7 +150,7 @@ function ConvertFrom-QtIniValue([string]$Value) {
     return $Text
 }
 
-# 起動の画面で選んだ様式のフォルダ（設定のファイルの [forms] の folder）。選んでいなければ ""、読めなければ $null
+# 前のバージョンの設定のファイルの [forms] の folder。選んでいなければ ""、読めなければ $null
 function Read-FormsFolder([string]$Ini) {
     if (-not (Test-Path -LiteralPath $Ini)) { return "" }
     try { $Lines = Get-Content -LiteralPath $Ini -Encoding UTF8 -ErrorAction Stop } catch { return $null }
@@ -155,6 +163,18 @@ function Read-FormsFolder([string]$Ini) {
     }
     if ($null -eq $Value) { return "" }
     return ConvertFrom-QtIniValue $Value
+}
+
+# 起動の画面で選んだ様式のフォルダ（設定のフォルダ Settings の settings.json の forms/folder。settings.json がなければ、前の
+# バージョンの設定のファイル SumikeshiStudio.ini を Read-FormsFolder で読む）。選んでいなければ ""、読めなければ $null（settings.json
+# が JSON として読めないときと、値が文字列でないとき）
+function Get-SavedFormsFolder([string]$Settings) {
+    $Json = Join-Path $Settings "settings.json"
+    if (-not (Test-Path -LiteralPath $Json)) { return Read-FormsFolder (Join-Path $Settings "SumikeshiStudio.ini") }
+    try { $Value = ([IO.File]::ReadAllText($Json, [Text.Encoding]::UTF8) | ConvertFrom-Json -ErrorAction Stop).'forms/folder' } catch { return $null }
+    if ($null -eq $Value) { return "" }
+    if ($Value -is [string]) { return $Value }
+    return $null
 }
 
 # 「Y」と答えたときだけ真（何も入力しなければ「いいえ」）
@@ -215,7 +235,7 @@ function Invoke-Main {
     if ((Test-Path -LiteralPath $Data) -or (Test-Path -LiteralPath $Settings)) {
         # 起動の画面で既定の場所と違う様式のフォルダを選んでいれば、削除するかどうかを示す。データか設定のフォルダの中に
         # あれば、データと一緒に削除されるので、問いの文に入れる
-        $Forms = Read-FormsFolder (Join-Path $Settings "SumikeshiStudio.ini")
+        $Forms = Get-SavedFormsFolder $Settings
         $DefaultForms = Join-Path $Data "forms"
         $Place = Get-FormsPlace $Forms $DefaultForms $Data $Settings
         if ($Place -eq "unknown") {

@@ -19,7 +19,7 @@ import numpy as np
 
 from . import align, forms, ocr, paper, rulings, titles
 from .formstore import TEMPLATE_SCALE, Field, FormSpec, frame_pairs, title_key
-from .i18n import tr
+from .message import TextError
 
 # 型の画像で範囲の中を塗るときの値（作業画像の画素。型の画像に塗るときは TEMPLATE_SCALE 倍にする）。
 # 残すのは欄を囲む枠の線だけで、欄の中の区切りの線（12ますの区切りなど）は残さない。区切りの線のすぐ左に書いた
@@ -55,6 +55,10 @@ DISTORT_PAPER = 0.6
 DISTORT_LONG = (800, 400)  # 傾きを測る横の線・縦の線の長さの下限（作業画像の画素）
 DISTORT_MAX_T = 25  # 傾きを測る線の太さの上限（太いものは塗りや影）
 DISTORT_RUN = 80  # 傾きを測る線を取り出すときの、墨が続く長さの下限（作業画像の画素。字の画を除く）
+
+
+class TemplateError(TextError):
+    """見本の画像を作れなかった理由（画面に出す文を持つ）"""
 
 
 @dataclass(frozen=True)
@@ -126,6 +130,30 @@ def fill_ranges(image: np.ndarray, rects: Sequence[tuple], scale: float) -> np.n
     return out
 
 
+def _ink_and_lines(
+    gray: np.ndarray, scale: float, w: float, h: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """切り出した画像 gray を、周りより暗い画素を墨とする白黒にし（墨は255）、範囲の幅 w・高さ h の LINE_COVER 倍以上
+    続く横と縦の線を取り出す：(墨, 横の線, 縦の線)。scale は、作業画像に対する gray の倍率（2値化で比べる周りの大きさ
+    と、線の長さの下限に掛ける。作業画像なら 1.0 で、INK_BLOCK と LINE_MIN のまま）。墨を周りとの比べ方で決めるのは、
+    地の色が場所で違うスキャンや、色の付いた欄でも線を取り出すため"""
+    block = max(round(INK_BLOCK * scale) | 1, 3)
+    ink = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, block, INK_OFFSET
+    )
+    shortest = max(round(LINE_MIN * scale), 1)
+    across = max(shortest, int(LINE_COVER * w))
+    down = max(shortest, int(LINE_COVER * h))
+    rect = cv2.MORPH_RECT
+    lines_h = cv2.morphologyEx(
+        ink, cv2.MORPH_OPEN, cv2.getStructuringElement(rect, (across, 1))
+    )
+    lines_v = cv2.morphologyEx(
+        ink, cv2.MORPH_OPEN, cv2.getStructuringElement(rect, (1, down))
+    )
+    return ink, lines_h, lines_v
+
+
 def _mark_frame_lines(
     image: np.ndarray, rect: tuple, scale: float, keep: np.ndarray
 ) -> None:
@@ -144,24 +172,7 @@ def _mark_frame_lines(
     X1, Y1 = min(math.ceil(x + rw) + pad, w), min(math.ceil(y + rh) + pad, h)
     if X1 <= X0 or Y1 <= Y0:
         return
-    block = max(round(INK_BLOCK * scale) | 1, 3)
-    ink = cv2.adaptiveThreshold(
-        image[Y0:Y1, X0:X1],
-        255,
-        cv2.ADAPTIVE_THRESH_MEAN_C,
-        cv2.THRESH_BINARY_INV,
-        block,
-        INK_OFFSET,
-    )
-    shortest = max(round(LINE_MIN * scale), 1)
-    across = max(shortest, int(LINE_COVER * rw))
-    down = max(shortest, int(LINE_COVER * rh))
-    lines_h = cv2.morphologyEx(
-        ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (across, 1))
-    )
-    lines_v = cv2.morphologyEx(
-        ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, down))
-    )
+    _, lines_h, lines_v = _ink_and_lines(image[Y0:Y1, X0:X1], scale, rw, rh)
     rows = np.arange(Y0, Y1)
     cols = np.arange(X0, X1)
     top, bottom = np.abs(rows - y) <= near, np.abs(rows - (y + rh)) <= near
@@ -221,22 +232,8 @@ def written_ranges(work: np.ndarray, fields: Sequence[Field]) -> tuple[str, ...]
         y1 = min(math.ceil(y + h) + FILL_MARGIN + 1, height)
         if x1 <= x0 or y1 <= y0 or w < 1 or h < 1:
             continue
-        ink = cv2.adaptiveThreshold(
-            work[y0:y1, x0:x1],
-            255,
-            cv2.ADAPTIVE_THRESH_MEAN_C,
-            cv2.THRESH_BINARY_INV,
-            INK_BLOCK,
-            INK_OFFSET,
-        )
-        rect = cv2.MORPH_RECT
-        across = max(LINE_MIN, int(LINE_COVER * w))
-        down = max(LINE_MIN, int(LINE_COVER * h))
-        lines = cv2.morphologyEx(
-            ink, cv2.MORPH_OPEN, cv2.getStructuringElement(rect, (across, 1))
-        ) | cv2.morphologyEx(
-            ink, cv2.MORPH_OPEN, cv2.getStructuringElement(rect, (1, down))
-        )
+        ink, lines_h, lines_v = _ink_and_lines(work[y0:y1, x0:x1], 1.0, w, h)
+        lines = lines_h | lines_v
         rest = ink & ~cv2.dilate(lines, np.ones((3, 3), np.uint8))
         top, bottom = y - y0, y + h - y0
         inside = np.zeros_like(rest)
@@ -320,7 +317,8 @@ def check_template(
     saving: FormSpec | None = None,
     engine: ocr.Engine = ocr.Engine.RAPIDOCR,
 ) -> TemplateCheck:
-    """新しい型の画像（small）を、元の画像（base）と、ほかの様式の型の画像と位置合わせする
+    """保存の前に、新しい型の画像（small）を確かめた結果（元の画像（base）との位置合わせ・類似した様式・題名で見分け
+    られるか）を作る
 
     元の画像と位置合わせできなければ、範囲を消しすぎて手がかりが足りない。ほかの様式とは互いに（新しい
     型からほかの型へ、ほかの型から新しい型へ）位置合わせし、どちらかが成り立てば、類似した様式とする。
@@ -330,9 +328,10 @@ def check_template(
     """
     kp, desc = align.orb().detectAndCompute(small, None)
     h, w = small.shape
+    # 新しい見本の型の識別子と名前は、どこにも出さない（位置合わせの結果は、ほかの様式の名前で返す）
     spec = FormSpec(
         "new",
-        tr("新しい様式"),
+        "new",
         "",
         (round(w / TEMPLATE_SCALE), round(h / TEMPLATE_SCALE)),
         (),
@@ -344,17 +343,40 @@ def check_template(
         else align.orb().detectAndCompute(base, None)
     )
     H, inliers = align.register(tpl, page)
+    conflicts, similar = _similar_forms(tpl, others)
+    unclear = (
+        _unclear_titles(small, saving, similar, engine) if saving is not None else ()
+    )
+    return TemplateCheck(inliers, H is not None, conflicts, unclear=unclear)
+
+
+def _similar_forms(
+    tpl: align.Template, others: Sequence[FormSpec]
+) -> tuple[tuple[tuple[str, int], ...], list[align.Template]]:
+    """新しい型の画像 tpl と、ほかの様式の型の画像を互いに（tpl からほかの型へ、ほかの型から tpl へ）位置合わせし、
+    どちらかが成り立った様式（名前, 整合した特徴点の数の多い方）と、その型を返す"""
     conflicts = []
     similar = []  # 互いに位置合わせが成り立った型
     for other in align.templates(others):
-        h1, n1 = align.register(other, (kp, desc))
+        h1, n1 = align.register(other, (tpl.keypoints, tpl.descriptors))
         h2, n2 = align.register(tpl, (other.keypoints, other.descriptors))
         found = [n for H_, n in ((h1, n1), (h2, n2)) if H_ is not None]
         if found:
             conflicts.append((other.name, max(found)))
             similar.append(other)
+    return tuple(conflicts), similar
+
+
+def _unclear_titles(
+    small: np.ndarray,
+    saving: FormSpec,
+    similar: list[align.Template],
+    engine: ocr.Engine,
+) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
+    """類似した様式の型 similar のうち、新しい型の画像 small と2つの見本の上の帯で読んだ題名で見分けられないもの
+    （様式の名前, 題名の語に入れる1行の案, 消す行）。saving は、保存しようとしている様式（題名の語と除く語を使う）"""
     unclear = []
-    if saving is not None and similar:
+    if similar:
         new_title = template_title(small, engine)
         for other in similar:
             advice = title_advice(
@@ -362,9 +384,7 @@ def check_template(
             )
             if advice is not None:
                 unclear.append((other.name, *advice))
-    return TemplateCheck(
-        inliers, H is not None, tuple(conflicts), unclear=tuple(unclear)
-    )
+    return tuple(unclear)
 
 
 def template_title(image: np.ndarray, engine: ocr.Engine) -> str:

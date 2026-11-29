@@ -47,7 +47,6 @@ from PySide6.QtWidgets import (
 )
 
 from . import (
-    APP_NAME,
     __version__,
     appicon,
     crashlog,
@@ -55,19 +54,23 @@ from . import (
     filetypes,
     forminstall,
     formsave,
-    formstext,
+    formspresenter,
     formstore,
     guigc,
     i18n,
     instance,
+    nativecheck,
     prefs,
-    uitext,
+    reviewpresenter,
+    texts,
     version,
     widgets,
     winjob,
 )
 from .app import MainWindow
-from .i18n import tr
+from .backend import Session
+from .i18n import render
+from .message import Join, Msg
 from .prefs import (
     FORMS_FOLDER_KEY,
     OPEN_FOLDER_KEY,
@@ -76,14 +79,13 @@ from .prefs import (
     remembered_folder,
     save_language,
     set_forms_off,
-    settings,
+    set_value,
 )
-from .session import Session
 from .widgets import Tone
+from .workers import screen_owner
 
-COLUMNS = ["様式", "状態", "使う"]
+COLUMNS = [texts.Forms.FORM, texts.Forms.STATUS_COLUMN, texts.Forms.USE_COLUMN]
 USE_COLUMN = 2
-DROP_NOTE = "PDF・画像のファイルやフォルダを、この画面にドラッグしても開けます"
 # 言語を選ぶ欄。ラベルは、言語によらず両方の語を出す（読めない言語で起動した人も、欄を見つけられるように）。
 # 言語の名前は、その言語の語で出す
 LANGUAGE_LABEL = "言語 / Language"
@@ -108,16 +110,17 @@ class LauncherWindow(QMainWindow):
     def __init__(self, session: Session | None = None):
         super().__init__()
         self.setObjectName("launcher")
-        self.setWindowTitle(tr(APP_NAME))
+        self.setWindowTitle(render(texts.Common.APP_NAME))
         self.resize(900, 640)
         self.setAcceptDrops(True)
-        self.session = session or Session(self)
+        self.session = session or Session(screen_owner())
         self.session.ready_changed.connect(self.preload_done)
+        self.session.preparing_changed.connect(self.preparing_changed)
         self.loaded: formstore.Loaded | None = None
         self.loading = False
         # 様式のフォルダを替えるときに、裏のスレッドで様式を数えている・コピーしているあいだの状態の文。そのあいだは
         # 起動の画面のボタンを押せない
-        self.folder_task = ""
+        self.folder_task: Msg | None = None
         # 様式の読み込みの番号。最後に頼んだ読み込みの結果だけを使う（古い読み込みの結果を使うと、外した
         # 「使う」のチェックが入った表示に戻るため）
         self.load_id = 0
@@ -169,7 +172,9 @@ class LauncherWindow(QMainWindow):
     def _build_title(self) -> QHBoxLayout:
         """上の行（ツールの名前と起動の準備の状態、言語を選ぶ欄）とバージョンの文を作る。上の行を返す"""
         # 上：ツールの名前・バージョンと、起動の準備の状態
-        self.ready_label = widgets.StatusLabel(tr(formstext.PREPARING), Tone.NEUTRAL)
+        self.ready_label = widgets.StatusLabel(
+            render(texts.Common.PREPARING), Tone.NEUTRAL
+        )
         # 言語を選ぶ欄は、上の行の右端に置く
         self.language_box = QComboBox()
         for lang, name in LANGUAGE_NAMES:
@@ -179,35 +184,33 @@ class LauncherWindow(QMainWindow):
         language_label = QLabel(LANGUAGE_LABEL)
         language_label.setBuddy(self.language_box)
         title_row = QHBoxLayout()
-        title_row.addWidget(widgets.heading(tr(APP_NAME)))
+        title_row.addWidget(widgets.heading(render(texts.Common.APP_NAME)))
         title_row.addStretch()
         title_row.addWidget(self.ready_label)
         title_row.addSpacing(16)
         title_row.addWidget(language_label)
         title_row.addWidget(self.language_box)
-        self.version_label = widgets.note(version.version_label())
+        self.version_label = widgets.note(render(version.version_label()))
         return title_row
 
     def _build_blackout(self) -> QGroupBox:
         """「帳票を墨消しする」の枠（ファイルを開く・フォルダを開く）を作る"""
         # 帳票を墨消しする（ボタンの名前は「…」を付けない）
-        self.open_button = widgets.make_primary(QPushButton(tr(uitext.OPEN_FILES)))
-        self.open_folder_button = QPushButton(tr(uitext.OPEN_FOLDER))
+        self.open_button = widgets.make_primary(
+            QPushButton(render(texts.Common.OPEN_FILES))
+        )
+        self.open_folder_button = QPushButton(render(texts.Common.OPEN_FOLDER))
         self.open_button.clicked.connect(self.open_files)
         self.open_folder_button.clicked.connect(self.open_folder)
         open_row = QHBoxLayout()
         open_row.addWidget(self.open_button)
         side = QVBoxLayout()
         side.addWidget(self.open_folder_button, 0, Qt.AlignmentFlag.AlignLeft)
-        side.addWidget(widgets.note(tr(DROP_NOTE)))
+        side.addWidget(widgets.note(render(texts.Start.DROP_NOTE)))
         open_row.addLayout(side, 1)
-        blackout = QGroupBox(tr("帳票を墨消しする"))
+        blackout = QGroupBox(render(texts.Start.REDACT_TITLE))
         blackout_layout = QVBoxLayout(blackout)
-        blackout_layout.addWidget(
-            QLabel(
-                tr("スキャンした帳票の PDF・画像を開き、様式で決めた欄を墨消しします。")
-            )
-        )
+        blackout_layout.addWidget(QLabel(render(texts.Start.REDACT_NOTE)))
         blackout_layout.addLayout(open_row)
         return blackout
 
@@ -217,13 +220,13 @@ class LauncherWindow(QMainWindow):
         # 「様式を編集」を置く
         self.folder_label = QLabel()
         self.folder_label.setWordWrap(True)
-        self.folder_buttons_label = QLabel(tr("フォルダを"))
-        self.choose_button = QPushButton(tr("変更"))
-        self.default_button = QPushButton(tr("既定の場所に戻す"))
-        self.reload_button = QPushButton(tr("読み直す"))
-        self.forms_button = QPushButton(tr("様式を編集"))
+        self.folder_buttons_label = QLabel(render(texts.Forms.FOLDER_BUTTONS_LABEL))
+        self.choose_button = QPushButton(render(texts.Forms.CHANGE_FOLDER))
+        self.default_button = QPushButton(render(texts.Forms.RESET_FOLDER))
+        self.reload_button = QPushButton(render(texts.Forms.RELOAD))
+        self.forms_button = QPushButton(render(texts.Forms.EDIT_FORMS))
         # 様式がないときだけ出す（update_state）
-        self.samples_button = QPushButton(tr(formstext.ADD_SAMPLES))
+        self.samples_button = QPushButton(render(texts.Forms.ADD_SAMPLES))
         self.samples_button.clicked.connect(self.add_samples)
         self.choose_button.clicked.connect(self.choose_folder)
         self.default_button.clicked.connect(self.reset_folder)
@@ -243,7 +246,7 @@ class LauncherWindow(QMainWindow):
         edit_row.addWidget(self.samples_button)
         edit_row.addWidget(self.forms_button)
         self.table = QTableWidget(0, len(COLUMNS))
-        self.table.setHorizontalHeaderLabels([tr(c) for c in COLUMNS])
+        self.table.setHorizontalHeaderLabels([render(c) for c in COLUMNS])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.verticalHeader().setVisible(False)
@@ -260,7 +263,7 @@ class LauncherWindow(QMainWindow):
         self.summary_label.setWordWrap(True)
         self.status = QLabel()
         self.status.setWordWrap(True)
-        forms = QGroupBox(tr("墨消しに使う様式"))
+        forms = QGroupBox(render(texts.Forms.USED_TITLE))
         forms_layout = QVBoxLayout(forms)
         forms_layout.addLayout(forms_head)
         forms_layout.addLayout(edit_row)
@@ -324,30 +327,39 @@ class LauncherWindow(QMainWindow):
         )
 
     def loaded_forms(self, loaded: formstore.Loaded | None, error, load_id=None):
-        """様式を読み終わった。後から頼んだ読み込みがあれば、この結果は使わない。この PC で使うかどうかは、
-        読み始めたときではなく、今の設定から決める"""
+        """様式の読み込みの結果を受け取って、様式の一覧と画面の状態を更新する。後から頼んだ読み込みがあれば、この
+        結果は使わない。この PC で使うかどうかは、読み始めたときではなく、今の設定から決める"""
         if load_id is not None and load_id != self.load_id:
             return
         self.loading = False
         if error is not None:
-            loaded = formstext.load_failed(error, forms_choice())
+            loaded = formspresenter.load_failed(error, forms_choice())
         loaded = replace(loaded, off=forms_off())
         self.loaded = loaded
-        self.rows = formstext.form_rows(loaded)
+        self.rows = formspresenter.form_rows(loaded)
+        self._fill_table()
+        self.update_rows()
+        self.update_state()
+        if not self.first_load_done:
+            self.first_load_done = True
+            QTimer.singleShot(0, self.after_first_load)
+
+    def _fill_table(self) -> None:
+        """様式の一覧の表を、読んだ行（self.rows）と、この PC で使わない様式（self.loaded.off）で作り直す"""
+        loaded = self.loaded
         self.row_labels = []
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.rows))
         for r, (form_id, spec, problem) in enumerate(self.rows):
-            name = QLabel(
-                spec.name if spec is not None else problem.name or problem.file
-            )
+            name = QLabel(formspresenter.form_name(spec, problem))
             cell = QWidget()
             cell_layout = QVBoxLayout(cell)
             cell_layout.setContentsMargins(6, 2, 6, 2)
             cell_layout.setSpacing(0)
             cell_layout.addWidget(name)
-            saved = widgets.note(formstext.saved_text(spec))
-            if saved.text():  # 読めない様式などは、保存の情報の行を出さない
+            saved_text = formspresenter.saved_text(spec)
+            saved = widgets.note(render(saved_text) if saved_text is not None else "")
+            if saved_text is not None:  # 読めない様式などは、保存の情報の行を出さない
                 cell_layout.addWidget(saved)
             state = widgets.StatusLabel()
             state_cell = QWidget()
@@ -370,11 +382,6 @@ class LauncherWindow(QMainWindow):
             self.table.setItem(r, USE_COLUMN, use)
         self.table.blockSignals(False)
         self.table.resizeRowsToContents()
-        self.update_rows()
-        self.update_state()
-        if not self.first_load_done:
-            self.first_load_done = True
-            QTimer.singleShot(0, self.after_first_load)
 
     def after_first_load(self):
         """すべてのユーザー向けの導入から起動したときだけ、最初の様式の読み込みの後に行う：この利用者の自分だけの
@@ -383,24 +390,22 @@ class LauncherWindow(QMainWindow):
         if datadir.install_kind() != datadir.ALL_USERS:
             return
         if folder := datadir.per_user_install():
+            text, info = formspresenter.mixed_notice(folder)
             widgets.message(
-                self,
-                tr(APP_NAME),
-                tr(formstext.MIXED_NOTICE, folder=folder),
-                tr(formstext.MIXED_INFO),
+                self, render(texts.Common.APP_NAME), render(text), render(info)
             )
         if prefs.samples_offered() or self.loaded is None or self.loaded.error:
             return  # 様式のフォルダを読めなければ、次の起動で尋ねる
         prefs.set_samples_offered()
-        if formstext.no_forms(self.loaded):
+        if formspresenter.no_forms(self.loaded):
             self.add_samples()
 
     def update_rows(self):
         """一覧の状態のラベル（「使う」のチェックで変わる）"""
         off = self.loaded.off if self.loaded is not None else frozenset()
         for (form_id, spec, problem), (_, _, state) in zip(self.rows, self.row_labels):
-            text, tone = formstext.form_status(spec, problem, form_id in off)
-            state.set_status(text, Tone(tone))
+            text, tone = formspresenter.form_status(spec, problem, form_id in off)
+            state.set_status(render(text), Tone(tone))
         # 状態の列の幅は、セルに置いたラベルの幅に合わせる（列の中身から決める幅は、セルの部品の文を見ない）
         widths = [
             self.table.cellWidget(r, 1).sizeHint().width()
@@ -424,18 +429,14 @@ class LauncherWindow(QMainWindow):
         if item.checkState() == Qt.CheckState.Checked:
             off.discard(form_id)
         else:
-            name = spec.name if spec is not None else problem.name or problem.file
+            text, info = formspresenter.unuse_question(spec, problem)
             if not widgets.confirm(
                 self,
-                tr(APP_NAME),
-                tr("「使う」のチェックを外しますか？"),
-                tr(
-                    "「{name}」のチェックを外すと、この PC では、その帳票のページの欄が自動で墨消しされなく"
-                    "なります。その帳票のページは「様式不明」になり、「⚠ 要確認」が付きます。",
-                    name=name,
-                ),
-                tr("チェックを外す"),
-                tr("チェックを外さない"),
+                render(texts.Common.APP_NAME),
+                render(text),
+                render(info),
+                render(texts.Forms.UNCHECK),
+                render(texts.Forms.KEEP_CHECKED),
             ):
                 self.table.blockSignals(True)
                 item.setCheckState(Qt.CheckState.Checked)
@@ -449,36 +450,42 @@ class LauncherWindow(QMainWindow):
 
     def can_blackout(self) -> bool:
         """墨消しの画面を開ける：様式を読み終わり、この PC で使う様式をすべて読めた"""
-        return formstext.can_blackout(
+        return formspresenter.can_blackout(
             self.loaded, self.loading or bool(self.folder_task)
         )
 
-    def status_message(self) -> str:
+    def status_message(self) -> Msg | Join | str | None:
         """一覧の下に出す文（様式のフォルダを確かめている・様式をコピーしている・様式を読んでいる・読めない・起動の
         準備ができなかった）"""
-        if self.folder_task:
-            return self.folder_task
-        return formstext.status_message(self.loaded, self.loading, self.session.error)
+        return formspresenter.status_message(
+            self.loaded, self.loading, self.session.error, self.folder_task
+        )
 
     def summary_text(self) -> str:
-        """一覧の下の、使う件数と説明"""
-        return formstext.summary_text(self.loaded, self.loading, len(self.rows))
+        """一覧の下の、使う件数と説明（様式を読む前と、読んでいるあいだは空）"""
+        text = formspresenter.summary_text(self.loaded, self.loading, len(self.rows))
+        return render(text) if text is not None else ""
 
     def update_state(self):
         choice = forms_choice()
-        self.folder_label.setText(formstext.folder_label(choice.path, choice.origin))
+        self.folder_label.setText(
+            render(formspresenter.folder_label(choice.path, choice.origin))
+        )
         busy = self.loading or bool(self.folder_task)
         self.choose_button.setEnabled(not self.folder_task)
         self.default_button.setEnabled(
             choice.origin == formstore.ORIGIN_USER and not self.folder_task
         )
         self.forms_button.setEnabled(not self.folder_task)
-        self.samples_button.setVisible(formstext.no_forms(self.loaded))
+        self.samples_button.setVisible(formspresenter.no_forms(self.loaded))
         self.samples_button.setEnabled(not busy)
-        self.status.setText(self.status_message())
+        status = self.status_message()
+        self.status.setText(render(status) if status is not None else "")
         self.summary_label.setText(self.summary_text())
-        text, tone = formstext.ready_status(self.session.error, self.session.ready)
-        self.ready_label.set_status(text, Tone(tone))
+        text, tone = formspresenter.ready_status(
+            self.session.error, self.session.ready, self.session.preparing
+        )
+        self.ready_label.set_status(render(text), Tone(tone))
         can = self.can_blackout()
         # 押せなくする主なボタンに焦点があれば、先に本体に移す。そのままだと、Qt が焦点を Tab の順で次の押せる
         # 「変更」に移し、読み終えた後も「変更」に残って、Enter で「変更」が押されてしまうため（墨消しの画面から
@@ -501,15 +508,18 @@ class LauncherWindow(QMainWindow):
         if can and (focus is None or focus is self.centralWidget()):
             self.open_button.setFocus()
 
-    def preload_done(self, error: str):
-        if error:
+    def preload_done(self, error: Msg | Join | None):
+        if error is not None:
             QMessageBox.critical(
                 self,
-                tr(APP_NAME),
-                tr(
-                    "{failed}。\n{error}", failed=tr(uitext.PRELOAD_FAILED), error=error
-                ),
+                render(texts.Common.APP_NAME),
+                render(reviewpresenter.preload_failed_text(error)),
             )
+        self.update_state()
+
+    def preparing_changed(self, text: Msg | None):
+        """起動の準備で、止められた部品を読み込み直している：準備の状態のラベルに、その文を出す（部品が通ったら
+        None。「準備しています…」に戻す）"""
         self.update_state()
 
     # 画面の言語
@@ -534,7 +544,7 @@ class LauncherWindow(QMainWindow):
             return
         save_language(lang)
         i18n.set_language(lang)
-        self.setWindowTitle(tr(APP_NAME))
+        self.setWindowTitle(render(texts.Common.APP_NAME))
         # 前の部品は、QMainWindow が後で消す（この関数は前の選ぶ欄の合図の中で動くので、すぐには消さない）
         self._build_all()
         # 読み直すまで一覧が空にならないように、今の様式を出しておく
@@ -563,9 +573,9 @@ class LauncherWindow(QMainWindow):
         with widgets.dialog():
             names, _ = QFileDialog.getOpenFileNames(
                 self,
-                tr("開く"),
+                render(texts.Common.OPEN),
                 remembered_folder(OPEN_FOLDER_KEY),
-                filetypes.file_filter(),
+                render(filetypes.file_filter()),
             )
         if names:
             self.open_blackout([Path(n) for n in names])
@@ -575,7 +585,9 @@ class LauncherWindow(QMainWindow):
             return
         with widgets.dialog():
             name = QFileDialog.getExistingDirectory(
-                self, tr(uitext.OPEN_FOLDER), remembered_folder(OPEN_FOLDER_KEY)
+                self,
+                render(texts.Common.OPEN_FOLDER),
+                remembered_folder(OPEN_FOLDER_KEY),
             )
         if name:
             self.open_blackout([Path(name)])
@@ -594,8 +606,8 @@ class LauncherWindow(QMainWindow):
         if not self.can_blackout():
             QMessageBox.information(
                 self,
-                tr(APP_NAME),
-                tr("まだファイルを開けません。{reason}", reason=self.status_message()),
+                render(texts.Common.APP_NAME),
+                render(formspresenter.not_ready_text(self.status_message())),
             )
             return
         self.open_blackout(paths)
@@ -609,7 +621,7 @@ class LauncherWindow(QMainWindow):
         old = forms_choice().path
         with widgets.dialog():
             name = QFileDialog.getExistingDirectory(
-                self, tr("様式のフォルダを選ぶ"), str(old)
+                self, render(texts.Forms.PICK_FOLDER_TITLE), str(old)
             )
         if name and not datadir.same_path(name, str(old)):
             self.switch_folder(old, Path(name), reset=False)
@@ -626,7 +638,7 @@ class LauncherWindow(QMainWindow):
         なく old に様式があれば、old の様式をコピーするかを1回尋ねる。new に様式があれば、new の様式を使うことを
         示す。一方のフォルダがもう一方の中にあるときは、コピーする元と先が重なるので尋ねない。
         """
-        self.folder_task = tr(uitext.FORMS_CHECKING)
+        self.folder_task = texts.Forms.CHECKING
         self.update_state()
         self.session.background.run(
             count_both,
@@ -638,21 +650,28 @@ class LauncherWindow(QMainWindow):
         )
 
     def folders_counted(self, old: Path, new: Path, reset: bool, counts, error):
-        self.folder_task = ""
+        self.folder_task = None
         self.update_state()
         old_count, new_count, overlap = (0, 0, True) if error is not None else counts
-        title = tr(APP_NAME)
+        title = render(texts.Common.APP_NAME)
         if new_count:  # 新しいフォルダの様式を使う
             if not reset:
                 self.use_folder(new, reset)
-                widgets.message(
-                    self, title, *formstext.switched_text(old, new, new_count)
-                )
+                text, info = formspresenter.switched_text(old, new, new_count)
+                widgets.message(self, title, render(text), render(info))
                 return
-            info = formstext.reset_info(new, old, new_count)
+            info = formspresenter.reset_info(new, old, new_count)
         elif old_count and not overlap:  # 前のフォルダの様式をコピーするかを尋ねる
-            text, info, choices = formstext.copy_question(reset, old, new, old_count)
-            answer = widgets.choose(self, title, text, info, choices)
+            text, info, choices = formspresenter.copy_question(
+                reset, old, new, old_count
+            )
+            answer = widgets.choose(
+                self,
+                title,
+                render(text),
+                render(info),
+                tuple(render(c) for c in choices),
+            )
             if answer == 0:
                 self.copy_forms(old, new, reset)
             elif answer == 1:
@@ -662,21 +681,21 @@ class LauncherWindow(QMainWindow):
             self.use_folder(new, reset)
             return
         else:
-            info = formstext.reset_info(new, old, 0)
+            info = formspresenter.reset_info(new, old, 0)
         if widgets.confirm(
             self,
             title,
-            tr(formstext.RESET_QUESTION),
-            info,
-            tr("既定の場所に戻す"),
-            tr("戻さない"),
+            render(texts.Forms.RESET_QUESTION),
+            render(info),
+            render(texts.Forms.RESET_FOLDER),
+            render(texts.Forms.DONT_RESET),
         ):
             self.use_folder(new, reset)
 
     def copy_forms(self, old: Path, new: Path, reset: bool):
         """前のフォルダの様式を、裏のスレッドで新しいフォルダにコピーし、できたら新しいフォルダに替える。できなければ
         理由を示し、前のフォルダのままにする"""
-        self.folder_task = tr(formstext.COPYING)
+        self.folder_task = texts.Forms.COPYING
         self.update_state()
         self.session.background.run(
             formsave.copy_forms,
@@ -686,16 +705,16 @@ class LauncherWindow(QMainWindow):
         )
 
     def forms_copied(self, new: Path, reset: bool, error):
-        self.folder_task = ""
+        self.folder_task = None
         if error is None:
             self.use_folder(new, reset)
             return
         self.update_state()
         widgets.message(
             self,
-            tr(APP_NAME),
-            tr(formstext.COPY_FAILED),
-            f"{type(error).__name__}: {error}",
+            render(texts.Common.APP_NAME),
+            render(texts.Forms.COPY_FAILED),
+            render(texts.file_error_reason(error)),
             warning=True,
         )
 
@@ -705,12 +724,18 @@ class LauncherWindow(QMainWindow):
         if self.loading or self.folder_task:
             return
         folder = forms_choice().path
-        text, info = formstext.samples_question(folder, forminstall.sample_items())
+        text, info = formspresenter.samples_question(folder, forminstall.sample_items())
         if not widgets.confirm(
-            self, tr(APP_NAME), text, info, tr("入れる"), tr("入れない"), True
+            self,
+            render(texts.Common.APP_NAME),
+            render(text),
+            render(info),
+            render(texts.Forms.ADD),
+            render(texts.Forms.DONT_ADD),
+            True,
         ):
             return
-        self.folder_task = tr(formstext.SAMPLES_ADDING)
+        self.folder_task = texts.Forms.SAMPLES_ADDING
         self.update_state()
         self.session.background.run(
             forminstall.add_samples,
@@ -719,25 +744,24 @@ class LauncherWindow(QMainWindow):
         )
 
     def samples_added(self, folder: Path, result, error):
-        self.folder_task = ""
+        self.folder_task = None
         if error is not None:
             self.update_state()
             widgets.message(
                 self,
-                tr(APP_NAME),
-                tr(formstext.SAMPLES_FAILED),
-                forminstall.error_text(error),
+                render(texts.Common.APP_NAME),
+                render(texts.Forms.SAMPLES_FAILED),
+                render(forminstall.error_text(error)),
                 warning=True,
             )
             return
         # 入れなかった（ほかの PC が先に様式を保存した）ときも、読み直してその様式を出す
         _saved, warnings = result
         if warnings:
-            text = tr(formstext.SAMPLES_ADDED, folder=folder)
             widgets.message(
                 self,
-                tr(APP_NAME),
-                formstext.done_with_warnings(text, warnings),
+                render(texts.Common.APP_NAME),
+                render(formspresenter.samples_added_text(folder, warnings)),
                 "",
                 warning=True,
             )
@@ -745,10 +769,7 @@ class LauncherWindow(QMainWindow):
 
     def use_folder(self, new: Path, reset: bool):
         """設定の様式のフォルダを替えて、読み直す"""
-        if reset:
-            settings().remove(FORMS_FOLDER_KEY)
-        else:
-            settings().setValue(FORMS_FOLDER_KEY, str(new))
+        set_value(FORMS_FOLDER_KEY, None if reset else str(new))
         self.reload()
 
     # 画面を開く
@@ -815,11 +836,8 @@ class LauncherWindow(QMainWindow):
         else:
             QMessageBox.information(
                 win,
-                tr(APP_NAME),
-                tr(
-                    "ファイルは墨消しの画面で開いてください。様式の編集の画面を閉じてから、"
-                    "起動の画面の「ファイルを開く」で開くか、起動の画面にドラッグしてください。"
-                ),
+                render(texts.Common.APP_NAME),
+                render(texts.Start.OPEN_IN_REVIEW),
             )
 
     def closeEvent(self, event):
@@ -837,8 +855,8 @@ class LauncherWindow(QMainWindow):
         if self.session.background.running:
             QMessageBox.information(
                 self,
-                tr(APP_NAME),
-                tr("様式のフォルダを読み書きしています。終わってから閉じてください。"),
+                render(texts.Common.APP_NAME),
+                render(texts.Start.BUSY_CLOSE),
             )
             event.ignore()
             return
@@ -850,15 +868,9 @@ class LauncherWindow(QMainWindow):
         event.accept()
 
 
-def sync_settings() -> None:
-    """利用者ごとの設定を書き終える"""
-    settings().sync()
-
-
 # ツールを終える前に書くもの（後始末を飛ばして終えるときも、ふつうに終えるときも、この順に行う）。
 # 終えるときの処理を足すときは、ここに足す（後始末を飛ばして終えるときに、黙って飛ばされないように）
 BEFORE_EXIT = (
-    sync_settings,  # 利用者ごとの設定を書き終える
     crashlog.clear_running,  # 「動いている」マーカーを消し、異常終了の記録に「終了」を書く
     crashlog.flush,  # 異常終了の記録を書き終える
 )
@@ -885,6 +897,8 @@ def count_both(old: Path, new: Path) -> tuple[int, int, bool]:
 
 
 def main():
+    """画面のプロセスを起動して、起動の画面を閉じるまで動かす"""
+    nativecheck.no_error_dialogs()
     multiprocessing.freeze_support()  # exe にまとめたときに、解析のプロセスを動かすため
     # 画面の言語。起動の画面で選んだ言語、なければ Windows の表示の言語。前回の異常な終了の警告のメッセージを
     # 出す前に決める
@@ -896,7 +910,7 @@ def main():
     appicon.set_app_id()
     app = QApplication(sys.argv)
     app.setWindowIcon(appicon.app_icon())
-    # Qt のアプリケーションの名前は、言語によらない内部の名前にする（画面に出す名前は tr(APP_NAME)）。
+    # Qt のアプリケーションの名前は、言語によらない内部の名前にする（画面に出す名前は render(texts.Common.APP_NAME)）。
     # 表示の名前（setApplicationDisplayName）は決めない。決めると、Qt がウィンドウの題名の後にその名前を
     # 足すことがあり、今の題名が変わるおそれがあるため（推測。Windows で確かめていない）
     app.setApplicationName(prefs.SETTINGS_NAME)
@@ -913,6 +927,9 @@ def main():
         )
         crashlog.flush()
         return
+    # 前のバージョンの設定のファイルの値を、新しい設定のファイルに移す（一度に1つだけ起動する確かめの後に、1つの画面だけが
+    # 書くようにする）
+    prefs.migrate()
     server = instance.Server()
     if not server.listen():
         crashlog.write("could not start listening for later launches")
@@ -930,12 +947,8 @@ def main():
             traceback.print_exception(kind, value, tb)
         QMessageBox.critical(
             None,
-            tr(APP_NAME),
-            tr(
-                "予期しないエラーが起きました。\n{kind}: {value}",
-                kind=kind.__name__,
-                value=value,
-            ),
+            render(texts.Common.APP_NAME),
+            render(formspresenter.unexpected_error_text(kind, value)),
         )
 
     sys.excepthook = excepthook
@@ -946,7 +959,9 @@ def main():
         QTimer.singleShot(
             0,
             lambda: QMessageBox.warning(
-                launcher, tr(APP_NAME), crashlog.abnormal_text(log)
+                launcher,
+                render(texts.Common.APP_NAME),
+                render(crashlog.abnormal_text(log)),
             ),
         )
     if files:  # 起動の引数のファイルは、墨消しの画面で開く

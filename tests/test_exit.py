@@ -7,6 +7,8 @@ import subprocess
 import sys
 import time
 
+import pytest
+from conftest import shown
 from gui import (
     list_dialog,
     open_forms_window,
@@ -21,6 +23,7 @@ from sumikeshi_studio import (
     app,
     formstore,
     launcher,
+    texts,
 )
 
 # ---------------------------------------------------------------- 終わり方と、一度に1つだけ起動すること
@@ -40,14 +43,15 @@ def test_windows_job_structures_and_other_platforms():
 
 
 def test_analysis_process_limits_its_memory_with_nested_job(monkeypatch):
-    """解析のプロセスは、立ち上げるとき（analysis.configure）に、確保できるメモリを ANALYSIS_MEMORY_LIMIT（3GB）に限る
-    ジョブ（JOB_OBJECT_LIMIT_PROCESS_MEMORY）に自分を入れる。画面のプロセスのジョブ（enter）とは別のジョブで、画面の
-    プロセスには上限を付けない。Windows の関数は置き換えて確かめる（効き方は Windows の PC で確かめる）"""
+    """解析のプロセスは、立ち上げるとき（analysis.configure）に、確保できるメモリを限るジョブ
+    （JOB_OBJECT_LIMIT_PROCESS_MEMORY）に自分を入れる。上限は analysis_memory_limit（物理メモリの半分と 3GB の
+    小さいほう）。画面のプロセスのジョブ（enter）とは別のジョブで、画面のプロセスには上限を付けない。Windows の関数は
+    置き換えて確かめる（効き方は Windows の PC で確かめる）"""
     import ctypes
 
     from sumikeshi_studio import analysis, ocr, winjob
 
-    assert winjob.ANALYSIS_MEMORY_LIMIT == 3 * 1024**3
+    assert winjob.ANALYSIS_MEMORY_MAX == 3 * 1024**3
     calls = []
 
     class Kernel32:
@@ -77,7 +81,7 @@ def test_analysis_process_limits_its_memory_with_nested_job(monkeypatch):
             return 1
 
     job, reason = winjob._new_job(
-        Kernel32(), winjob.JOB_OBJECT_LIMIT_PROCESS_MEMORY, winjob.ANALYSIS_MEMORY_LIMIT
+        Kernel32(), winjob.JOB_OBJECT_LIMIT_PROCESS_MEMORY, winjob.ANALYSIS_MEMORY_MAX
     )
     assert (job, reason) == (7, "")
     assert calls == [
@@ -106,6 +110,68 @@ def test_analysis_process_limits_its_memory_with_nested_job(monkeypatch):
     if sys.platform != "win32":
         monkeypatch.undo()
         assert winjob.limit_memory() == "not Windows; a job object is not used"
+
+
+@pytest.mark.parametrize(
+    "total, want",
+    [
+        (4 * 1024**3, 2 * 1024**3),
+        (4095 * 1024**2, 4095 * 1024**2 // 2),
+        (6 * 1024**3, 3 * 1024**3),
+        (16 * 1024**3, 3 * 1024**3),
+        (0, 3 * 1024**3),
+    ],
+)
+def test_analysis_memory_limit_is_half_of_physical_memory_up_to_3gb(
+    total, want, monkeypatch
+):
+    """解析のプロセス1つが確保できるメモリの上限は、PC の物理メモリの半分と 3GB の小さいほう。物理メモリが 6GB 以上の
+    PC では 3GB、4GB の PC では 2GB。物理メモリの値が 0 のときは、読めないときと同じく 3GB"""
+    import psutil
+
+    from sumikeshi_studio import winjob
+
+    memory = psutil.virtual_memory()
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: memory._replace(total=total))
+    assert winjob.analysis_memory_limit() == want
+
+
+def test_analysis_memory_limit_without_physical_memory(monkeypatch):
+    """物理メモリを読めないとき（psutil が例外を出す）は、上限を 3GB にする"""
+    import psutil
+
+    from sumikeshi_studio import winjob
+
+    def fail():
+        raise OSError("cannot read the physical memory")
+
+    monkeypatch.setattr(psutil, "virtual_memory", fail)
+    assert winjob.analysis_memory_limit() == 3 * 1024**3
+
+
+def test_limit_memory_uses_limit_from_physical_memory(monkeypatch):
+    """limit_memory は、引数がなければ、analysis_memory_limit の上限でジョブを作る（物理メモリが 4GB なら 2GB）"""
+    import psutil
+
+    from sumikeshi_studio import winjob
+
+    memory = psutil.virtual_memory()
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: memory._replace(total=4 * 1024**3)
+    )
+    made = []
+    monkeypatch.setattr(winjob.sys, "platform", "win32")
+    monkeypatch.setattr(winjob, "_memory_job", None)
+    monkeypatch.setattr(winjob, "_kernel32", lambda: "kernel32")
+    monkeypatch.setattr(
+        winjob,
+        "_new_job",
+        lambda kernel32, flags, memory=0: (
+            made.append((kernel32, flags, memory)) or (7, "")
+        ),
+    )
+    assert winjob.limit_memory() == ""
+    assert made == [("kernel32", winjob.JOB_OBJECT_LIMIT_PROCESS_MEMORY, 2 * 1024**3)]
 
 
 def test_closing_launcher_while_preparing(new_launcher, monkeypatch):
@@ -143,15 +209,12 @@ def test_launcher_is_not_closed_while_writing_forms(new_launcher):
 
 
 def test_things_written_before_exit(tmp_path):
-    """後始末を飛ばして終えるときも、利用者ごとの設定・「動いている」マーカー・異常終了の記録を書き終える"""
-    code = f"""
+    """後始末を飛ばして終えるときも、「動いている」マーカーと異常終了の記録を書き終える"""
+    code = """
 import os, sys
-from PySide6.QtCore import QSettings
-QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, {str(tmp_path / "ini")!r})
-from sumikeshi_studio import crashlog, launcher, prefs
+from sumikeshi_studio import crashlog, launcher
 crashlog.setup(crashlog.ROLE_SCREEN)
 crashlog.mark_running()
-prefs.settings().setValue("試験/値", "書いた")
 launcher.fast_exit()
 print("ここには来ない")
 """
@@ -159,8 +222,6 @@ print("ここには来ない")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          env=env, timeout=120, check=False)  # fmt: skip
     assert out.returncode == 0 and "ここには来ない" not in out.stdout
-    ini = next((tmp_path / "ini").rglob("*.ini")).read_text("utf-8")
-    assert "書いた" in ini
     assert list((tmp_path / "appdata" / "SumikeshiStudio" / "running").iterdir()) == []
     log = (tmp_path / "appdata" / "SumikeshiStudio" / "crash.log").read_text("utf-8")
     assert "exit  role: screen" in log
@@ -270,9 +331,11 @@ def test_newer_format_forms_cannot_be_changed(window, tmp_path):
     select(dlg, "u-0002")
     buttons = (dlg.b_edit, dlg.b_replace, dlg.b_delete)
     assert not any(b.isEnabled() for b in buttons)
-    assert dlg.status.text() == formstore.NEWER_FORM
+    assert dlg.status.text() == shown(texts.Forms.NEWER_FORM)
     select(dlg, "u-0003")  # 読めない、新しいバージョンのツールで保存した様式も消さない
-    assert not dlg.b_delete.isEnabled() and dlg.status.text() == formstore.NEWER_FORM
+    assert not dlg.b_delete.isEnabled() and dlg.status.text() == shown(
+        texts.Forms.NEWER_FORM
+    )
     select(dlg, "u-0002")
     select(dlg, "nta-fuyou-r9")
     assert dlg.b_edit.isEnabled() and dlg.status.text() == ""

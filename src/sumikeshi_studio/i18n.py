@@ -1,14 +1,12 @@
 # Copyright (C) 2026 Hideki Ohmura
 # SPDX-License-Identifier: AGPL-3.0-only
-"""画面に出す文の言語（日本語・英語）と、英語の表から文を引く関数
+"""画面に出す文の言語（日本語・英語）と、文にする関数（render）
 
-画面に出す文は、日本語の文をそのまま鍵にして、英語の表（i18n_en.EN）から引く。日本語の画面では引数の文を
-そのまま使う。文を引くのは画面に出すとき（部品を作るとき・通知を出すとき）にする。モジュールの定数は日本語の
-文のまま持つ（読み込むときに英語にすると、言語を決める前に読み込んだモジュールの文が日本語のまま固まり、言語を
-切り替えても変わらないため）。
+画面に出す文は、文の型（message.Msg・Join。文の定義は texts.py）で持ち、画面に出すとき（部品を作るとき・通知を出す
+とき）に render で今の言語の文にする。言語を決める前や、言語を切り替える前に文にしないため。
 
-言語は、画面のプロセスの起動のとき（launcher.main）に choose_language で決める。解析のプロセスには、依頼を出す
-たびにその時の言語を渡す（analysis.call_in）。Qt を使わない。
+言語は、画面のプロセスの起動のとき（launcher.main）に choose_language で決める。解析のプロセスでは文にしない
+（例外と注記は文の型で返す）ので、言語を渡さない。Qt を使わない。
 """
 
 import ctypes
@@ -16,7 +14,8 @@ import os
 import string
 import sys
 
-from . import i18n_en
+from .message import Join, Msg
+from .texts import error_reason
 
 JA, EN = "ja", "en"
 LANGUAGES = (JA, EN)
@@ -42,57 +41,53 @@ def set_language(lang: str) -> None:
     _language = lang
 
 
-def tr(text: str, /, context: str = "", count: int | None = None, **values) -> str:
-    """text（日本語の文）を、今の言語の文にする
+class MissingValue(KeyError):
+    """文に差し込む値が足りない"""
 
-    - context：同じ日本語で、別の英語を当てる文を分ける（例：tr("編集", context="ボタン")）。英語の表は
-      (context, text) の組で引く。context がなければ text で引く。
-    - count：英語の表の値が（単数, 複数）の組なら、count が 1 のときに単数を使う。文の中では {count} で使える。
-    - values：文の中の {name} に入れる値。値を渡したときだけ format する（値のない文の { } は、そのまま出す）。
-      text は位置だけで渡すので、値の名前に text も使える。context と count は値の名前に使えない。
-    英語の表にない文は、英語の画面でも日本語のまま出す。
+
+def render(text: object) -> str:
+    """文の型（message.Msg・Join）を、今の言語の文にする。文字列はそのまま、数とパスは文字にする
+
+    Msg は、今の言語の文に値を差し込む（値の Msg と Join と、例外（文を持つ例外はその文、ほかは汎用の文）も、先に
+    文にする）。単数と複数の組は、値 count が1なら単数。
+    値が足りなければ MissingValue。Join は、区切りを文にして部分をつなぐ（None の部分は除く）。
     """
-    found = text
-    if _language == EN:
-        entry = i18n_en.EN.get((context, text) if context else text)
-        if isinstance(entry, tuple):
-            entry = entry[0] if count == 1 else entry[1]
-        if entry is not None:
-            found = entry
-    if count is not None:
-        values["count"] = count
-    return found.format(**values) if values else found
+    if isinstance(text, Msg):
+        return _render_msg(text)
+    if isinstance(text, Join):
+        return render(text.sep).join(render(p) for p in text.parts if p is not None)
+    if isinstance(text, str):
+        return text
+    if isinstance(text, (int, float, os.PathLike)):
+        return os.fspath(text) if isinstance(text, os.PathLike) else str(text)
+    raise TypeError(f"cannot render: {text!r}")
 
 
-def join(items) -> str:
-    """語を並べる（日本語は「、」、英語は「, 」で区切る）"""
-    return ("、" if _language == JA else ", ").join(items)
+def _value_text(value: object) -> object:
+    """文に差し込む値。文の型は文にする。例外は、文を持つ例外ならその文、ほかの例外は汎用の文にする
+    （texts.error_reason。例外の文（str()）は、ツールの利用者に出さない。文を持つ例外の str() は、記録のための repr）"""
+    if isinstance(value, BaseException):
+        return render(error_reason(value))
+    if isinstance(value, (Msg, Join)):
+        return render(value)
+    return value
 
 
-def sentences(*texts: str) -> str:
-    """文を続ける（日本語は間を空けず、英語は空白を1つ挟む）。空の文は除く"""
-    return ("" if _language == JA else " ").join(t for t in texts if t)
-
-
-def gap() -> str:
-    """語と語の間の空き（日本語は全角の空白、英語は空白2つ。一覧の行のラベルの間、ページの上の帯の見出しの後など）"""
-    return "\u3000" if _language == JA else "  "
-
-
-def bullet(text: str) -> str:
-    """箇条の1行（日本語は行頭に「・」、英語は「- 」）"""
-    return tr("・{item}", item=text)
-
-
-def quoted(items, brackets: str = "「」") -> str:
-    """名前を引用符で囲んで並べる（日本語は brackets で囲んで続け（例：「a」「b」）、英語は "a", "b"）"""
-    if _language == JA:
-        return "".join(f"{brackets[0]}{x}{brackets[1]}" for x in items)
-    return ", ".join(f'"{x}"' for x in items)
+def _render_msg(msg: Msg) -> str:
+    template = getattr(msg, _language)
+    values = dict(msg.values)
+    if isinstance(template, tuple):
+        template = template[0] if values.get("count") == 1 else template[1]
+    shown = {k: _value_text(v) for k, v in values.items()}
+    try:
+        return template.format(**shown)
+    except KeyError as e:
+        # 文はプログラムの誤りを示すもので、利用者には出さないので、英語で書く
+        raise MissingValue(f"no value {e.args[0]} for {template!r}") from None
 
 
 def field_names(text: str) -> list[str]:
-    """文の中の {name} の名前（出てくる順。同じ名前が2回あれば2つ）。英語の表の検査に使う"""
+    """文の中の {name} の名前（出てくる順。同じ名前が2回あれば2つ）。文の定義の検査に使う"""
     return [
         name for _, name, _, _ in string.Formatter().parse(text) if name is not None
     ]

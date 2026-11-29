@@ -1,0 +1,2645 @@
+[
+ {
+  "ja": "",
+  "context": "",
+  "en": " "
+ },
+ {
+  "ja": "",
+  "context": "",
+  "en": ", "
+ },
+ {
+  "ja": "--depth と --recursive は、一緒には使えません。",
+  "context": "",
+  "en": "--depth and --recursive cannot be used together."
+ },
+ {
+  "ja": "--depth には 0 以上の数を指定してください。",
+  "context": "",
+  "en": "Specify a number of 0 or more for --depth."
+ },
+ {
+  "ja": "--language には ja か en を指定してください。",
+  "context": "",
+  "en": "Specify ja or en for --language."
+ },
+ {
+  "ja": "1つ下のフォルダまで",
+  "context": "",
+  "en": "Down to 1 subfolder level"
+ },
+ {
+  "ja": "1ページ目を墨消ししています",
+  "context": "",
+  "en": "Redacting page 1"
+ },
+ {
+  "ja": "2つ下まで",
+  "context": "",
+  "en": "Down to 2 levels"
+ },
+ {
+  "ja": "3つ下まで",
+  "context": "",
+  "en": "Down to 3 levels"
+ },
+ {
+  "ja": "Ctrl+0・Ctrl++・Ctrl+-・Ctrl+ホイール",
+  "context": "",
+  "en": "Ctrl+0, Ctrl++, Ctrl+-, Ctrl+wheel"
+ },
+ {
+  "ja": "Ctrl+Z・Ctrl+Y",
+  "context": "",
+  "en": "Ctrl+Z, Ctrl+Y"
+ },
+ {
+  "ja": "OCR などを読み込んでいます",
+  "context": "",
+  "en": "Loading OCR and other components"
+ },
+ {
+  "ja": "OCR などを読み込んでいます。選んだファイルは、準備が終わりしだい開きます",
+  "context": "",
+  "en": "Loading OCR and other components. The selected files open when preparation is finished"
+ },
+ {
+  "ja": "OCR のモデルのファイルがありません（{path}）。ツールをインストールし直してください。",
+  "context": "",
+  "en": "The OCR model file is missing ({path}). Reinstall the tool."
+ },
+ {
+  "ja": "PDF の{page}ページ目を読めません: {name}",
+  "context": "",
+  "en": "Cannot read page {page} of the PDF: {name}"
+ },
+ {
+  "ja": "PDFを開けません（壊れている可能性があります）: {name}",
+  "context": "",
+  "en": "Cannot open the PDF (it may be broken): {name}"
+ },
+ {
+  "ja": "PDF・画像 ({patterns})",
+  "context": "",
+  "en": "PDF and image files ({patterns})"
+ },
+ {
+  "ja": "PDF・画像のファイルやフォルダを、この画面にドラッグしても開けます",
+  "context": "",
+  "en": "You can also open PDF and image files or folders by dragging them onto this window"
+ },
+ {
+  "ja": "PDF・画像のファイルを選ぶ",
+  "context": "",
+  "en": "Select a PDF or image file"
+ },
+ {
+  "ja": "PNG の画像ではありません",
+  "context": "",
+  "en": "is not a PNG image"
+ },
+ {
+  "ja": "PgUp・PgDown、一覧で上下の矢印キー",
+  "context": "",
+  "en": "PgUp, PgDown, or the up and down arrow keys in the list"
+ },
+ {
+  "ja": "Shift+枠の角をドラッグ",
+  "context": "",
+  "en": "Shift+drag a corner of a frame"
+ },
+ {
+  "ja": "Windows ではないため、確かめません",
+  "context": "",
+  "en": "Not checked, because this is not Windows"
+ },
+ {
+  "ja": "Windows に止められた部品（{count}個）を、読み込み直しています（{attempt}回目）…",
+  "context": "",
+  "en": [
+   "Retrying {count} component blocked by Windows (attempt {attempt})…",
+   "Retrying {count} components blocked by Windows (attempt {attempt})…"
+  ]
+ },
+ {
+  "ja": "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールが使う次の部品を止めました。このままでは、ツールは起動しないか、途中で止まります。",
+  "context": "",
+  "en": "Windows Smart App Control (or your organization's application control) blocked the following components that the tool uses. As it is, the tool will not start or will stop partway."
+ },
+ {
+  "ja": "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品を止めました。配布用パッケージの ZIP を展開して install.bat を実行すると、止められた部品の名前が出ます。",
+  "context": "",
+  "en": "Windows Smart App Control (or your organization's application control) blocked a component of the tool. Extract the ZIP of the package and run install.bat to see the names of the blocked components."
+ },
+ {
+  "ja": "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（{names}）を止めました。",
+  "context": "",
+  "en": [
+   "Windows Smart App Control (or your organization's application control) blocked a component of the tool ({names}).",
+   "Windows Smart App Control (or your organization's application control) blocked components of the tool ({names})."
+  ]
+ },
+ {
+  "ja": "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（{name}）を止めました。配布用パッケージの ZIP を展開して install.bat を実行すると、止められた部品の名前が出ます。",
+  "context": "",
+  "en": "Windows Smart App Control (or your organization's application control) blocked a component of the tool ({name}). Extract the ZIP of the package and run install.bat to see the names of the blocked components."
+ },
+ {
+  "ja": "[{index}／{total}] {name}（{count}ページ）",
+  "context": "",
+  "en": [
+   "[{index}/{total}] {name} ({count} page)",
+   "[{index}/{total}] {name} ({count} pages)"
+  ]
+ },
+ {
+  "ja": "{blocked}\n（{error}）",
+  "context": "",
+  "en": "{blocked}\n({error})"
+ },
+ {
+  "ja": "{count}件のうち{used}件を使います。",
+  "context": "",
+  "en": [
+   "Using {used} of {count} form.",
+   "Using {used} of {count} forms."
+  ]
+ },
+ {
+  "ja": "{doc}／{docs}ファイル・{page}／{pages}ページ",
+  "context": "",
+  "en": "File {doc}/{docs}, page {page}/{pages}"
+ },
+ {
+  "ja": "{done}。ただし、次のことができませんでした。",
+  "context": "",
+  "en": "{done}. However, the following could not be done:"
+ },
+ {
+  "ja": "{failed}。\n{error}",
+  "context": "",
+  "en": "{failed}.\n{error}"
+ },
+ {
+  "ja": "{failed}。{error}",
+  "context": "",
+  "en": "{failed}. {error}"
+ },
+ {
+  "ja": "{file} の {number}ページを削除しますか？\n削除したページは、墨消しPDFに入れません（削除は取り消せます）。",
+  "context": "",
+  "en": "Delete page {number} of {file}?\nDeleted pages are not included in the redacted PDF (you can restore them)."
+ },
+ {
+  "ja": "{index}／{total}ファイル目（{name}）\n",
+  "context": "",
+  "en": "File {index}/{total} ({name})\n"
+ },
+ {
+  "ja": "{key}：{what}",
+  "context": "",
+  "en": "{key}: {what}"
+ },
+ {
+  "ja": "{kind}: {error}",
+  "context": "",
+  "en": "{kind}: {error}"
+ },
+ {
+  "ja": "{kind}：{banner}",
+  "context": "",
+  "en": "{kind}: {banner}"
+ },
+ {
+  "ja": "{kind}：{state}（クリックで切り替え）",
+  "context": "",
+  "en": "{kind}: {state} (click to switch)"
+ },
+ {
+  "ja": "{kind}：見本の画像から消す範囲（墨消しには使わない）",
+  "context": "",
+  "en": "{kind}: erase area of the sample image (not used for redaction)"
+ },
+ {
+  "ja": "{label}　墨消しする範囲がありません",
+  "context": "",
+  "en": "{label}: there are no redaction areas"
+ },
+ {
+  "ja": "{label}（{count}件）",
+  "context": "",
+  "en": [
+   "{label} ({count} file)",
+   "{label} ({count} files)"
+  ]
+ },
+ {
+  "ja": "{label}：{number}件",
+  "context": "",
+  "en": [
+   "{label}: {number} file",
+   "{label}: {number} files"
+  ]
+ },
+ {
+  "ja": "{label}：{number}件以上",
+  "context": "",
+  "en": "{label}: {number} or more files"
+ },
+ {
+  "ja": "{label}：数えています…",
+  "context": "",
+  "en": "{label}: counting…"
+ },
+ {
+  "ja": "{library}：{file}",
+  "context": "",
+  "en": "{library}: {file}"
+ },
+ {
+  "ja": "{mark} {name} → {out}　墨消しした範囲：{count}か所",
+  "context": "",
+  "en": [
+   "{mark} {name} → {out}  {count} area redacted",
+   "{mark} {name} → {out}  {count} areas redacted"
+  ]
+ },
+ {
+  "ja": "{names}の欄の範囲が、欄に合っていないおそれがあります",
+  "context": "",
+  "en": [
+   "The redaction area of the field {names} may not match the field",
+   "The redaction areas of the fields {names} may not match the fields"
+  ]
+ },
+ {
+  "ja": "{name} {version}：{count}件のファイル（全{pages}ページ）を処理します。",
+  "context": "",
+  "en": [
+   "{name} {version}: processing {count} file (total pages: {pages}).",
+   "{name} {version}: processing {count} files (total pages: {pages})."
+  ]
+ },
+ {
+  "ja": "{name}（{file}）：{reason}",
+  "context": "",
+  "en": "{name} ({file}): {reason}"
+ },
+ {
+  "ja": "{name}（令和{year}年分）",
+  "context": "",
+  "en": "{name} (Reiwa {year})"
+ },
+ {
+  "ja": "{name}（第{revision}版、{date} {user}）",
+  "context": "",
+  "en": "{name} (revision {revision}, {date} {user})"
+ },
+ {
+  "ja": "{name}（第{revision}版）",
+  "context": "",
+  "en": "{name} (revision {revision})"
+ },
+ {
+  "ja": "{name}：全ページを削除したため、出力しませんでした。",
+  "context": "",
+  "en": "{name}: not exported, because all pages were deleted."
+ },
+ {
+  "ja": "{number}ページ",
+  "context": "",
+  "en": "Page {number}"
+ },
+ {
+  "ja": "{number}ページ目を墨消ししました",
+  "context": "",
+  "en": "Redacted page {number}"
+ },
+ {
+  "ja": "{option} の後に値を指定してください。",
+  "context": "",
+  "en": "Specify a value after {option}."
+ },
+ {
+  "ja": "{pages}ページ目の解析で、解析のプロセスが途中で終了しました。",
+  "context": "",
+  "en": "Pages on which the analysis process ended unexpectedly: {pages}."
+ },
+ {
+  "ja": "{rows}の行は、『{name}』の見本の題名にもあるので消してください。",
+  "context": "",
+  "en": "Delete the lines {rows}, because they also appear in the title of the sample image of \"{name}\"."
+ },
+ {
+  "ja": "{start}〜{end}",
+  "context": "",
+  "en": "{start}–{end}"
+ },
+ {
+  "ja": "{text}（{key}）",
+  "context": "",
+  "en": "{text} ({key})"
+ },
+ {
+  "ja": "{user}さんが（{when}）に保存しています。上書きしますか？",
+  "context": "",
+  "en": "{user} saved this form ({when}). Overwrite it?"
+ },
+ {
+  "ja": "{what}を開けませんでした（{folder}）。共有フォルダにつながっているか確かめてください。",
+  "context": "",
+  "en": "Could not open {what} ({folder}). Check that you are connected to the shared folder."
+ },
+ {
+  "ja": "{when} {user} が保存",
+  "context": "",
+  "en": "Saved by {user} on {when}"
+ },
+ {
+  "ja": "⚠ や ✗ の付いたファイルを確かめてください。",
+  "context": "",
+  "en": "Check the files marked \"⚠\" or \"✗\"."
+ },
+ {
+  "ja": "⚠ 向き",
+  "context": "",
+  "en": "⚠ Orientation"
+ },
+ {
+  "ja": "⚠ 向き　向きが正しくないおそれがあります",
+  "context": "",
+  "en": "⚠ Orientation: the orientation may be wrong"
+ },
+ {
+  "ja": "⚠ 要確認",
+  "context": "",
+  "en": "⚠ Review"
+ },
+ {
+  "ja": "⚠ 要確認　{note}",
+  "context": "",
+  "en": "⚠ Review: {note}"
+ },
+ {
+  "ja": "⚠ 要確認あり",
+  "context": "",
+  "en": "⚠ Needs review"
+ },
+ {
+  "ja": "✓ 使える（新しいバージョンで保存。このバージョンでは編集できません）",
+  "context": "",
+  "en": "✓ Usable (saved with a newer version; cannot be edited with this version)"
+ },
+ {
+  "ja": "✓ 出力済み",
+  "context": "",
+  "en": "✓ Exported"
+ },
+ {
+  "ja": "✓ 問題なし",
+  "context": "",
+  "en": "✓ OK"
+ },
+ {
+  "ja": "✓ 準備ができました",
+  "context": "",
+  "en": "✓ Ready"
+ },
+ {
+  "ja": "✕ この PC では使わない",
+  "context": "",
+  "en": "✕ Not used on this PC"
+ },
+ {
+  "ja": "✕ この PC で使わない様式：{count}",
+  "context": "",
+  "en": "✕ Forms not used on this PC: {count}"
+ },
+ {
+  "ja": "✕ 処理できないページあり",
+  "context": "",
+  "en": "✕ Has failed pages"
+ },
+ {
+  "ja": "✕ 処理できなかったページ：{count}",
+  "context": "",
+  "en": "✕ Failed pages: {count}"
+ },
+ {
+  "ja": "✕ 処理できません",
+  "context": "",
+  "en": "✕ Failed"
+ },
+ {
+  "ja": "✕ 読めません（{reason}）",
+  "context": "",
+  "en": "✕ Cannot read ({reason})"
+ },
+ {
+  "ja": "✗ {name}：処理できないページがあるため、出力しませんでした。そのページを削除すると、出力できます。",
+  "context": "",
+  "en": "✗ {name}: not exported, because it has pages that failed. If you delete those pages, it can be exported."
+ },
+ {
+  "ja": "✗ {name}：出力できませんでした。{error}",
+  "context": "",
+  "en": "✗ {name}: could not be exported. {error}"
+ },
+ {
+  "ja": "✗ {name}：出力先のパスが長すぎるため、出力しませんでした。",
+  "context": "",
+  "en": "✗ {name}: not exported, because the output path is too long."
+ },
+ {
+  "ja": "　",
+  "context": "",
+  "en": "  "
+ },
+ {
+  "ja": "　　{message}",
+  "context": "",
+  "en": "    {message}"
+ },
+ {
+  "ja": "　　{number}ページ目は処理できません（{done}／{pages}）",
+  "context": "",
+  "en": "    Page {number} failed ({done}/{pages})"
+ },
+ {
+  "ja": "　　{number}ページ目を解析しました（{done}／{pages}）",
+  "context": "",
+  "en": "    Analyzed page {number} ({done}/{pages})"
+ },
+ {
+  "ja": "　　✓ {out}　墨消しした範囲：{count}か所",
+  "context": "",
+  "en": [
+   "    ✓ {out}  {count} area redacted",
+   "    ✓ {out}  {count} areas redacted"
+  ]
+ },
+ {
+  "ja": "　　✗ {name}：出力しませんでした。{reason}",
+  "context": "",
+  "en": "    ✗ {name}: Not exported. {reason}"
+ },
+ {
+  "ja": "　　　　{label}（墨消しせずに出力しました）：{pages}",
+  "context": "",
+  "en": "        {label} (exported without redaction): {pages}"
+ },
+ {
+  "ja": "　　　　{label}：{pages}",
+  "context": "",
+  "en": "        {label}: {pages}"
+ },
+ {
+  "ja": "　　　　　　{number}ページ目：{error}",
+  "context": "",
+  "en": "            Page {number}: {error}"
+ },
+ {
+  "ja": "　　作業ログに書けませんでした（{error}）。{file} を開いているソフトがあれば閉じてください。",
+  "context": "",
+  "en": "    Could not write to the work log ({error}). If a program has {file} open, close it."
+ },
+ {
+  "ja": "　　削除したページ：{pages}",
+  "context": "",
+  "en": "    Deleted pages: {pages}"
+ },
+ {
+  "ja": "　　墨消しする範囲のないページ：{pages}",
+  "context": "",
+  "en": "    Pages without redaction areas: {pages}"
+ },
+ {
+  "ja": "　　確かめるべきページ：",
+  "context": "",
+  "en": "    Pages to check:"
+ },
+ {
+  "ja": "　　表示していない「{label}」のページ：{pages}",
+  "context": "",
+  "en": "    \"{label}\" pages not viewed: {pages}"
+ },
+ {
+  "ja": "　　表示していない「⚠ 向き」のページ：{pages}",
+  "context": "",
+  "en": "    \"⚠ Orientation\" pages not viewed: {pages}"
+ },
+ {
+  "ja": "　　表示していない「⚠ 要確認」のページ：{pages}",
+  "context": "",
+  "en": "    \"⚠ Review\" pages not viewed: {pages}"
+ },
+ {
+  "ja": "　　表示していないページ：{pages}",
+  "context": "",
+  "en": "    Pages not viewed: {pages}"
+ },
+ {
+  "ja": "　　表示していないページ：{pages}（確かめずに出力しました）",
+  "context": "",
+  "en": "    Pages not viewed: {pages} (exported without being checked)"
+ },
+ {
+  "ja": "　　要確認のページ：{pages}（墨消しの範囲が欄に合っていないおそれがある欄か、様式を判別できずに墨消ししていない用紙があるページ）",
+  "context": "",
+  "en": "    Pages to review: {pages} (pages with fields whose redaction areas may not match the fields, or with sheets that are not redacted because their forms could not be identified)"
+ },
+ {
+  "ja": "、",
+  "context": "",
+  "en": ", "
+ },
+ {
+  "ja": "。",
+  "context": "注記の区切り",
+  "en": ". "
+ },
+ {
+  "ja": "「{label}」のページは、墨消しする範囲がないまま出力されます。",
+  "context": "",
+  "en": "\"{label}\" pages are exported without any redaction areas."
+ },
+ {
+  "ja": "「{name}」",
+  "context": "",
+  "en": "\"{name}\""
+ },
+ {
+  "ja": "「{name}」という名前の様式がすでにあります。別の名前にしてください。",
+  "context": "",
+  "en": "A form named \"{name}\" already exists. Use a different name."
+ },
+ {
+  "ja": "「{name}」のチェックを外すと、この PC では、その帳票のページの欄が自動で墨消しされなくなります。その帳票のページは「様式不明」になり、「⚠ 要確認」が付きます。",
+  "context": "",
+  "en": "If you uncheck \"{name}\", the fields on pages of that document will no longer be redacted automatically on this PC. Those pages will become \"Unknown form\" and be marked \"⚠ Review\"."
+ },
+ {
+  "ja": "「{name}」は様式の名前に使えません",
+  "context": "",
+  "en": "\"{name}\" cannot be used as a form name"
+ },
+ {
+  "ja": "「{name}」は様式の名前に使えません。",
+  "context": "",
+  "en": "\"{name}\" cannot be used as a form name."
+ },
+ {
+  "ja": "「⚠ 向き」のページは、向きを自動で判定できず、確かめていません。",
+  "context": "",
+  "en": "The orientation of \"⚠ Orientation\" pages could not be determined automatically and has not been checked."
+ },
+ {
+  "ja": "「⚠ 要確認」のページには、墨消しの範囲が欄に合っていないおそれがある欄か、様式を判別できずに墨消ししていない用紙があります。",
+  "context": "",
+  "en": "\"⚠ Review\" pages have fields whose redaction areas may not match the fields, or sheets that are not redacted because their forms could not be identified."
+ },
+ {
+  "ja": "「ファイルを開く」「フォルダを開く」で PDF・画像を開いてください。\nPDF・画像のファイルやフォルダを、この画面にドラッグしても開けます。",
+  "context": "",
+  "en": "Open PDF or image files with \"Open files\" or \"Open folder\".\nYou can also open PDF and image files or folders by dragging them onto this window."
+ },
+ {
+  "ja": "「使う」のチェックを外した様式の帳票は、この PC では自動で墨消しされません。",
+  "context": "",
+  "en": "Documents of forms with \"Use\" unchecked are not redacted automatically on this PC."
+ },
+ {
+  "ja": "「使う」のチェックを外しますか？",
+  "context": "",
+  "en": "Uncheck \"Use\"?"
+ },
+ {
+  "ja": "「新しい様式を登録」「用紙を置き換える」で、用紙の PDF・画像のファイルを選ぶか、\nクリップボードの画像を貼り付けてください（Ctrl+V でも貼り付けられます）",
+  "context": "",
+  "en": "Select a PDF or image file of the sheet with \"Register new form\" or \"Replace sample image\", or\npaste the clipboard image (you can also paste with Ctrl+V)"
+ },
+ {
+  "ja": "『{name}』",
+  "context": "",
+  "en": "\"{name}\""
+ },
+ {
+  "ja": "『{name}』のバリエーションのため、範囲がずれているおそれがあります",
+  "context": "",
+  "en": "This sheet is a variation of the form \"{name}\", so the redaction areas may be misaligned"
+ },
+ {
+  "ja": "いいえ",
+  "context": "",
+  "en": "No"
+ },
+ {
+  "ja": "このまま出力すると、出力の前に警告が出ます",
+  "context": "",
+  "en": "If you export now, a warning appears before exporting"
+ },
+ {
+  "ja": "このアカウントには、自分だけの墨消しスタジオもあります（{folder}）。",
+  "context": "",
+  "en": "Sumikeshi Studio is also installed just for this account ({folder})."
+ },
+ {
+  "ja": "このページで解除・追加した内容は消え、墨消しする欄を決め直します。回しますか？",
+  "context": "",
+  "en": "The fields you turned off and the areas you added on this page will be lost, and the fields to redact will be determined again. Rotate the page?"
+ },
+ {
+  "ja": "このページは、用紙が歪んで写っているようです。歪んだ画像を見本にすると、スキャンしたページで範囲が欄からずれることがあります。",
+  "context": "",
+  "en": "The paper on this page appears to be distorted in the image. If a distorted image is used as the sample image, the areas may be off the fields on scanned pages."
+ },
+ {
+  "ja": "このページを使う",
+  "context": "",
+  "en": "Use this page"
+ },
+ {
+  "ja": "このページを処理できませんでした。\n{error}\n\n{hint}",
+  "context": "",
+  "en": "This page could not be processed.\n{error}\n\n{hint}"
+ },
+ {
+  "ja": "このページを削除",
+  "context": "",
+  "en": "Delete page"
+ },
+ {
+  "ja": "このページを削除すると、このファイルのほかのページを出力できます。",
+  "context": "",
+  "en": "If you delete this page, the other pages of this file can be exported."
+ },
+ {
+  "ja": "このページを表示できませんでした。\n{error}",
+  "context": "",
+  "en": "This page could not be displayed.\n{error}"
+ },
+ {
+  "ja": "このページを解析できませんでした。\n{error}",
+  "context": "",
+  "en": "This page could not be analyzed.\n{error}"
+ },
+ {
+  "ja": "このページを解析できませんでした。{error}",
+  "context": "",
+  "en": "This page could not be analyzed. {error}"
+ },
+ {
+  "ja": "この様式と同じ帳票で、欄の追加などのカスタマイズによりレイアウトが少し違う用紙（この様式のバリエーション）を、罫線の並び方から判別します。",
+  "context": "",
+  "en": "Sheets of the same document as this form whose layout differs slightly because of customization such as added fields (variations of this form) are identified by the order of their ruled lines."
+ },
+ {
+  "ja": "この様式のバリエーションの判別",
+  "context": "",
+  "en": "Variations of this form"
+ },
+ {
+  "ja": "この様式のファイルが、ほかの人によって変えられています。上書きしますか？",
+  "context": "",
+  "en": "The file of this form has been changed by another user. Overwrite it?"
+ },
+ {
+  "ja": "この様式の判別に罫線の並び方を使う",
+  "context": "",
+  "en": "Use the order of ruled lines to identify this form"
+ },
+ {
+  "ja": "この様式の見本は、様式『{name}』の見本に類似していて、2つの見本の題名からは見分けられませんでした。同じ帳票なら、新しく登録せずに、様式『{name}』を編集してください。",
+  "context": "",
+  "en": "The sample image of this form is similar to the sample image of the form \"{name}\", and the two cannot be told apart by their titles. If they are the same document, edit the form \"{name}\" instead of registering a new one."
+ },
+ {
+  "ja": "この様式の見本は、様式『{name}』の見本に類似しています。類似した様式どうしは、題名でどちらの様式かを決めます。「{heading}」の欄に、年分と帳票の名前をスペースで区切った1行（案：{line}）を入れてください。",
+  "context": "",
+  "en": "The sample image of this form is similar to the sample image of the form \"{name}\". Similar forms are told apart by their titles. In the \"{heading}\" box, enter one line with the year and the document name separated by a space (suggestion: {line})."
+ },
+ {
+  "ja": "この様式は、ほかの人が様式のフォルダから外しています（削除の操作など）。保存し直しますか？",
+  "context": "",
+  "en": "Another user has removed this form from the forms folder (for example, by deleting it). Save it again?"
+ },
+ {
+  "ja": "この様式は、文字や線が少なく、位置合わせの手がかりが少ないようです（{inliers}点）。スキャンの状態によっては、様式不明になることがあります。",
+  "context": "",
+  "en": "This form has little text and few lines, so there seem to be few cues for alignment ({inliers} points). Depending on the condition of the scan, pages may become \"Unknown form\"."
+ },
+ {
+  "ja": "この画像では、元の画像と位置合わせした大きさが合いません（元の画像と整合した特徴点：{inliers}点）。保存しません。消す範囲を狭くするか、別のページから登録してください。",
+  "context": "",
+  "en": "When this image is aligned with the original image, the sizes do not match ({inliers} feature points matched the original image). The form is not saved. Make the erase areas smaller, or register the form from another page."
+ },
+ {
+  "ja": "この画像では位置合わせの手がかりが足りません（元の画像と整合した特徴点：{inliers}点。{needed}点以上が要ります）。保存しません。消す範囲を狭くするか、別のページから登録してください。",
+  "context": "",
+  "en": "This image does not have enough features for alignment ({inliers} feature points matched the original image; {needed} or more are needed). The form is not saved. Make the erase areas smaller, or register the form from another page."
+ },
+ {
+  "ja": "この画面のスクリーンショットを撮っておくと、原因の調査に役立つ場合があります。",
+  "context": "",
+  "en": "A screenshot of this window may help investigate the cause."
+ },
+ {
+  "ja": "この種類のファイルは開けません: {name}",
+  "context": "",
+  "en": "This type of file cannot be opened: {name}"
+ },
+ {
+  "ja": "この範囲を削除",
+  "context": "",
+  "en": "Delete this area"
+ },
+ {
+  "ja": "しばらく待ってから install.bat をもう一度実行すると、インストールできることがあります。",
+  "context": "",
+  "en": "If you wait a while and run install.bat again, setup may succeed."
+ },
+ {
+  "ja": "すべて",
+  "context": "",
+  "en": "All levels"
+ },
+ {
+  "ja": "すべてのユーザー向けのものと2つあると、どちらで起動したかで、使うバージョンが違うことがあります。使わないほうを、「インストールされているアプリ」からアンインストールしてください。",
+  "context": "",
+  "en": "With two installations, the version you use can differ depending on which one you start. Uninstall the one you do not use from \"Installed apps\"."
+ },
+ {
+  "ja": "すべての欄の範囲が、欄に合っていないおそれがあります",
+  "context": "",
+  "en": "The redaction areas of all fields may not match the fields"
+ },
+ {
+  "ja": "そのページを削除しないと、そのファイルは出力しません",
+  "context": "",
+  "en": "The file is not exported unless you delete those pages"
+ },
+ {
+  "ja": "その角だけを動かす",
+  "context": "",
+  "en": "Move only that corner"
+ },
+ {
+  "ja": "ただし、題名に次の語があれば、この様式と判別しません",
+  "context": "",
+  "en": "However, if the title contains the following words, the page is not identified as this form"
+ },
+ {
+  "ja": "なし",
+  "context": "",
+  "en": "None"
+ },
+ {
+  "ja": "はい",
+  "context": "",
+  "en": "Yes"
+ },
+ {
+  "ja": "ほか {count}件",
+  "context": "",
+  "en": "{count} more"
+ },
+ {
+  "ja": "ほかの様式の罫線と比べられなかったので、罫線の一致度の下限を {limit} にしています",
+  "context": "",
+  "en": "The ruled lines could not be compared with other forms, so the minimum line match is set to {limit}."
+ },
+ {
+  "ja": "まだファイルを開けません。{reason}",
+  "context": "",
+  "en": "Files cannot be opened yet. {reason}"
+ },
+ {
+  "ja": "まだ表示していないページ：{count}",
+  "context": "",
+  "en": "Pages not viewed: {count}"
+ },
+ {
+  "ja": "やめる",
+  "context": "",
+  "en": "Cancel"
+ },
+ {
+  "ja": "やり直す",
+  "context": "",
+  "en": "Redo"
+ },
+ {
+  "ja": "やり直す（Ctrl+Y）",
+  "context": "",
+  "en": "Redo (Ctrl+Y)"
+ },
+ {
+  "ja": "クリップボードに画像がありません。用紙の画像をコピーしてから、もう一度貼り付けてください。",
+  "context": "",
+  "en": "There is no image on the clipboard. Copy an image of the sheet, and then paste it again."
+ },
+ {
+  "ja": "クリップボードの画像から新しい様式を登録する",
+  "context": "",
+  "en": "Register a new form from the clipboard image"
+ },
+ {
+  "ja": "クリップボードの画像を貼り付ける",
+  "context": "",
+  "en": "Paste the clipboard image"
+ },
+ {
+  "ja": "クリップボードの画像（{width}×{height}画素）",
+  "context": "",
+  "en": "Clipboard image ({width}×{height} pixels)"
+ },
+ {
+  "ja": "コピーして戻す",
+  "context": "",
+  "en": "Copy and use default"
+ },
+ {
+  "ja": "コピーしない",
+  "context": "",
+  "en": "Don't copy"
+ },
+ {
+  "ja": "コピーする",
+  "context": "",
+  "en": "Copy"
+ },
+ {
+  "ja": "コピーせずに戻す",
+  "context": "",
+  "en": "Use default without copying"
+ },
+ {
+  "ja": "サンプルの様式は入れませんでした。あとで入れるときは、様式のフォルダに様式がない状態で、起動の画面の「サンプルの様式を入れる」を押してください。",
+  "context": "",
+  "en": "The sample forms were not added. To add them later, click \"Add sample forms\" on the start screen while the forms folder has no forms."
+ },
+ {
+  "ja": "サンプルの様式を入れています…",
+  "context": "",
+  "en": "Adding the sample forms…"
+ },
+ {
+  "ja": "サンプルの様式を入れられませんでした。途中まで入れた様式は削除しました。",
+  "context": "",
+  "en": "Could not add the sample forms. The forms that had been added were deleted."
+ },
+ {
+  "ja": "サンプルの様式を入れられませんでした（{error}）。途中まで入れた様式は削除しました。インストールは続けます。",
+  "context": "",
+  "en": "Could not add the sample forms ({error}). The forms that had been added were deleted. Setup continues."
+ },
+ {
+  "ja": "サンプルの様式を入れる",
+  "context": "",
+  "en": "Add sample forms"
+ },
+ {
+  "ja": "スキャンした帳票の PDF・画像を開き、様式で決めた欄を墨消しします。",
+  "context": "",
+  "en": "Open scanned PDF or image files of documents, and redact the fields defined in the forms."
+ },
+ {
+  "ja": "チェックがあると、墨消しする範囲を描いたときと大きさを変えたときに、線が見つかった辺を線の中心に合わせます。動かしたときは合わせません。",
+  "context": "",
+  "en": "When checked, drawing or resizing a redaction area moves the sides with lines found to the line center. Moving an area does not."
+ },
+ {
+  "ja": "チェックを外さない",
+  "context": "",
+  "en": "Keep checked"
+ },
+ {
+  "ja": "チェックを外す",
+  "context": "",
+  "en": "Uncheck"
+ },
+ {
+  "ja": "ツールの部品は、すべて読み込めました。",
+  "context": "",
+  "en": "All components of the tool could be loaded."
+ },
+ {
+  "ja": "バージョン {version}",
+  "context": "",
+  "en": "Version {version}"
+ },
+ {
+  "ja": "バージョン {version}（開発用の環境）",
+  "context": "",
+  "en": "Version {version} (development environment)"
+ },
+ {
+  "ja": "パスワード付きのPDFは開けません: {name}",
+  "context": "",
+  "en": "Password-protected PDFs cannot be opened: {name}"
+ },
+ {
+  "ja": "ファイルが大きすぎます（上限は{limit}MB）",
+  "context": "",
+  "en": "The file is too large (the limit is {limit} MB)"
+ },
+ {
+  "ja": "ファイルが見つかりません: {name}",
+  "context": "",
+  "en": "File not found: {name}"
+ },
+ {
+  "ja": "ファイルとページ",
+  "context": "",
+  "en": "Files and pages"
+ },
+ {
+  "ja": "ファイルの中身が様式の形になっていません",
+  "context": "",
+  "en": "The file contents are not in the form format"
+ },
+ {
+  "ja": "ファイルは墨消しの画面で開いてください。様式の編集の画面を閉じてから、起動の画面の「ファイルを開く」で開くか、起動の画面にドラッグしてください。",
+  "context": "",
+  "en": "Open files on the redaction screen. Close the forms screen, and then open the files with \"Open files\" on the start screen, or drag them onto the start screen."
+ },
+ {
+  "ja": "ファイルを読めません: {name}",
+  "context": "",
+  "en": "Cannot read the file: {name}"
+ },
+ {
+  "ja": "ファイルを読めません（{error}）",
+  "context": "",
+  "en": "Cannot read the file ({error})"
+ },
+ {
+  "ja": "ファイルを読めません（ほかのソフトが使っているか、読む権限がありません）: {name}",
+  "context": "",
+  "en": "Cannot read the file (another program is using it, or you do not have permission to read it): {name}"
+ },
+ {
+  "ja": "ファイルを開いています…",
+  "context": "",
+  "en": "Opening files…"
+ },
+ {
+  "ja": "ファイルを開く",
+  "context": "",
+  "en": "Open files"
+ },
+ {
+  "ja": "フォルダを",
+  "context": "",
+  "en": "Folder:"
+ },
+ {
+  "ja": "フォルダを読めません（{error}）: {name}",
+  "context": "",
+  "en": "Cannot read the folder ({error}): {name}"
+ },
+ {
+  "ja": "フォルダを読んでいます（{number}件）…",
+  "context": "",
+  "en": [
+   "Reading folders ({number} file found)…",
+   "Reading folders ({number} files found)…"
+  ]
+ },
+ {
+  "ja": "フォルダを開く",
+  "context": "",
+  "en": "Open folder"
+ },
+ {
+  "ja": "フォーマットの番号（format・usable_from_format）が正しくありません",
+  "context": "",
+  "en": "Invalid format number (format, usable_from_format)"
+ },
+ {
+  "ja": "ページがありません: {name}",
+  "context": "",
+  "en": "The file has no pages: {name}"
+ },
+ {
+  "ja": "ページの削除",
+  "context": "",
+  "en": "delete page"
+ },
+ {
+  "ja": "ページの削除の取り消し",
+  "context": "",
+  "en": "restore page"
+ },
+ {
+  "ja": "ページをスクロールする",
+  "context": "",
+  "en": "Scroll the page"
+ },
+ {
+  "ja": "ページを削除する（墨消しPDFに入れない）",
+  "context": "",
+  "en": "Delete the page (not included in the redacted PDF)"
+ },
+ {
+  "ja": "ページを解析しています（向きと傾きを直しています）…",
+  "context": "",
+  "en": "Analyzing the page (correcting orientation and skew)…"
+ },
+ {
+  "ja": "・1行の中をスペースで区切ると、区切った語がすべて題名にあるときだけ、その行に当てはまります。例：「令和8年分　扶養控除等」は、「令和8年分」と「扶養控除等」の両方がある題名にだけ当てはまります。",
+  "context": "",
+  "en": "- If you separate a line with spaces, the title matches the line only when it contains all of the words. Example: \"2026 Withholding\" matches only titles that contain both \"2026\" and \"Withholding\"."
+ },
+ {
+  "ja": "・{item}",
+  "context": "",
+  "en": "- {item}"
+ },
+ {
+  "ja": "・この様式の用紙が様式不明になるときは、下げてください。",
+  "context": "",
+  "en": "- Lower it if sheets of this form become \"Unknown form\"."
+ },
+ {
+  "ja": "・上げても別の帳票が判別されるときは、上のチェックを外してください。",
+  "context": "",
+  "en": "- If other documents are still identified after you raise it, uncheck the box above."
+ },
+ {
+  "ja": "・別の帳票がこの様式と判別されるときは、上げてください。",
+  "context": "",
+  "en": "- Raise it if other documents are identified as this form."
+ },
+ {
+  "ja": "・行ごとに、別々の条件になります。どれか1行に当てはまれば十分です。",
+  "context": "",
+  "en": "- Each line is a separate condition. It is enough for the title to match any one line."
+ },
+ {
+  "ja": "上下",
+  "context": "",
+  "en": "Top and bottom"
+ },
+ {
+  "ja": "上下・左右",
+  "context": "",
+  "en": "Top and bottom, left and right"
+ },
+ {
+  "ja": "予期しないエラーが起きました。\n{kind}: {value}",
+  "context": "",
+  "en": "An unexpected error occurred.\n{kind}: {value}"
+ },
+ {
+  "ja": "今の見本と位置合わせできたので、今の範囲を新しいページの上に移しました。位置を確かめてください。",
+  "context": "",
+  "en": "The new page was aligned with the current sample image, so the current areas were moved onto the new page. Check their positions."
+ },
+ {
+  "ja": "今の見本と位置合わせできなかったので、今の範囲の座標をそのまま置きました。範囲の位置を確かめ、ずれていれば動かしてください。",
+  "context": "",
+  "en": "The new page could not be aligned with the current sample image, so the current areas were placed at the same coordinates. Check the positions of the areas, and move them if they are off."
+ },
+ {
+  "ja": "何もない所をドラッグ",
+  "context": "",
+  "en": "Drag on an empty spot"
+ },
+ {
+  "ja": "何もない所をドラッグ：範囲を描く　角をドラッグ：大きさを変える　中をドラッグ：動かす　右クリック：削除　右のボタンでドラッグ：スクロール　Ctrl+Z：元に戻す",
+  "context": "",
+  "en": "Drag on an empty spot: draw an area  Drag a corner: resize  Drag inside: move  Right-click: delete  Drag with the right button: scroll  Ctrl+Z: undo"
+ },
+ {
+  "ja": "作業ログのフォルダ",
+  "context": "文の中",
+  "en": "the work log folder"
+ },
+ {
+  "ja": "作業ログのフォルダを開く",
+  "context": "",
+  "en": "Open work log folder"
+ },
+ {
+  "ja": "作業ログ：{file}",
+  "context": "",
+  "en": "Work log: {file}"
+ },
+ {
+  "ja": "作業画像の大きさ（size）が正しくありません",
+  "context": "",
+  "en": "Invalid work image size (size)"
+ },
+ {
+  "ja": "使い方を見るには --help を付けてください。",
+  "context": "",
+  "en": "For usage, add --help."
+ },
+ {
+  "ja": "使い方：sumikeshi-cli.bat <入力のファイル・フォルダ> … --out <出力のフォルダ> [--depth <数> | --recursive] [--overwrite] [--forms <様式のフォルダ>] [--language ja|en]\nスキャンした帳票の PDF・画像を、画面を出さずに解析し、様式で決めた欄を墨消しした PDF（元の名前_redacted.pdf）を出力します。\n　　<入力のファイル・フォルダ>　PDF・画像のファイルか、フォルダ（フォルダは、直下の PDF・画像を開きます）\n　　--out <フォルダ>、-o <フォルダ>　出力先のフォルダ（あるフォルダを指定します）\n　　--depth <数>　フォルダのサブフォルダの中も、その深さまで開きます（0 は直下だけ、1 は1つ下のフォルダまで）。出力先には、フォルダからの相対パスのフォルダを作ります\n　　--recursive　フォルダのサブフォルダの中も、すべての深さまで開きます（--depth と一緒には使えません）\n　　--overwrite　出力先に同じ名前のファイルがあっても上書きします\n　　--forms <フォルダ>　使う様式のフォルダ（省くと、起動の画面で選んだ様式のフォルダ）\n　　--language ja|en　文の言語（省くと、画面と同じ言語）\n　　--help、-h　この使い方を出します\n確かめるべきページ（⚠ 要確認・⚠ 向き・様式不明・墨消しなし・✕ 処理できません）のあるファイルも出力し、そのページを知らせます。出力した後に、そのページを確かめてください。\n終了の番号：0 すべてのファイルを出力した、1 出力しなかったファイルがある、2 処理を始められなかった、3 途中で止めた",
+  "context": "",
+  "en": "Usage: sumikeshi-cli.bat <input files or folders> ... --out <output folder> [--depth <number> | --recursive] [--overwrite] [--forms <forms folder>] [--language ja|en]\nAnalyzes scanned PDF and image files of documents without the screen, and exports PDFs in which the fields defined in the forms are redacted (original name_redacted.pdf).\n    <input files or folders>  PDF or image files, or folders (for a folder, the PDF and image files directly in it are opened)\n    --out <folder>, -o <folder>  Output folder (an existing folder)\n    --depth <number>  Also open the subfolders of the folders, down to this depth (0 is the folder only, 1 is down to 1 subfolder level). In the output folder, folders are created with the paths relative to the opened folders\n    --recursive  Also open the subfolders of the folders, at all depths (cannot be used with --depth)\n    --overwrite  Overwrite a file with the same name in the output folder\n    --forms <folder>  Forms folder to use (if omitted, the forms folder selected on the start screen)\n    --language ja|en  Language of the messages (if omitted, the same language as the screen)\n    --help, -h  Show this usage\nFiles with pages to check (⚠ Review, ⚠ Orientation, Unknown form, No redaction, ✕ Failed) are also exported, and those pages are listed. Check those pages after the export.\nExit codes: 0 all files were exported, 1 some files were not exported, 2 processing could not start, 3 stopped partway"
+ },
+ {
+  "ja": "使う",
+  "context": "",
+  "en": "Use"
+ },
+ {
+  "ja": "使う様式が1つもないため、どのファイルも処理しません（様式のフォルダ：{folder}）。",
+  "context": "",
+  "en": "No files are processed because there are no forms to use (forms folder: {folder})."
+ },
+ {
+  "ja": "使う様式が多いほど、解析に時間がかかります。",
+  "context": "",
+  "en": "The more forms you use, the longer the analysis takes."
+ },
+ {
+  "ja": "使う様式：{count}",
+  "context": "",
+  "en": "Forms in use: {count}"
+ },
+ {
+  "ja": "保存",
+  "context": "",
+  "en": "Save"
+ },
+ {
+  "ja": "保存したツール：{version}",
+  "context": "",
+  "en": "Saved with: {version}"
+ },
+ {
+  "ja": "保存した人",
+  "context": "",
+  "en": "Saved by"
+ },
+ {
+  "ja": "保存した日時",
+  "context": "",
+  "en": "Saved at"
+ },
+ {
+  "ja": "保存しています…",
+  "context": "",
+  "en": "Saving…"
+ },
+ {
+  "ja": "保存しない",
+  "context": "",
+  "en": "Do not save"
+ },
+ {
+  "ja": "保存しました",
+  "context": "",
+  "en": "Saved"
+ },
+ {
+  "ja": "保存しますか？",
+  "context": "",
+  "en": "Save anyway?"
+ },
+ {
+  "ja": "保存する",
+  "context": "",
+  "en": "Save"
+ },
+ {
+  "ja": "保存できませんでした。{error}",
+  "context": "",
+  "en": "Could not save. {error}"
+ },
+ {
+  "ja": "保存の前に確かめています（見本の画像、ほかの様式との位置合わせ、類似した様式の題名）…",
+  "context": "",
+  "en": "Checking before saving (sample image, alignment with other forms, titles of similar forms)…"
+ },
+ {
+  "ja": "保存の前に確かめることができませんでした。{error}",
+  "context": "",
+  "en": "Could not check before saving. {error}"
+ },
+ {
+  "ja": "保存の記録（updated_at・updated_by）が正しくありません",
+  "context": "",
+  "en": "Invalid save date/time or user (updated_at, updated_by)"
+ },
+ {
+  "ja": "元に戻す",
+  "context": "",
+  "en": "Undo"
+ },
+ {
+  "ja": "元に戻す・やり直す",
+  "context": "",
+  "en": "Undo, redo"
+ },
+ {
+  "ja": "元に戻す（Ctrl+Z）",
+  "context": "",
+  "en": "Undo (Ctrl+Z)"
+ },
+ {
+  "ja": "元のファイルには上書きできません。別のフォルダを選んでください。",
+  "context": "",
+  "en": "The original files cannot be overwritten. Select a different folder."
+ },
+ {
+  "ja": "元のページの解像度は {dpi}dpi です。見本には {min_dpi}dpi 以上のスキャンを使ってください。",
+  "context": "",
+  "en": "The resolution of the original page is {dpi} dpi. Use a scan of {min_dpi} dpi or higher for the sample image."
+ },
+ {
+  "ja": "入れない",
+  "context": "",
+  "en": "Don't add"
+ },
+ {
+  "ja": "入れる",
+  "context": "",
+  "en": "Add"
+ },
+ {
+  "ja": "入力のファイルかフォルダを指定してください。",
+  "context": "",
+  "en": "Specify input files or folders."
+ },
+ {
+  "ja": "全ページ削除（出力しない）",
+  "context": "",
+  "en": "All pages deleted (not exported)"
+ },
+ {
+  "ja": "全体を表示",
+  "context": "",
+  "en": "Fit to window"
+ },
+ {
+  "ja": "全体を表示・拡大・縮小",
+  "context": "",
+  "en": "Fit to window, zoom in, zoom out"
+ },
+ {
+  "ja": "凡例",
+  "context": "",
+  "en": "Legend"
+ },
+ {
+  "ja": "処理できないページを削除すると、そのファイルも出力できます。",
+  "context": "",
+  "en": "If you delete the pages that failed, those files can also be exported."
+ },
+ {
+  "ja": "出力したファイル：{done}件、出力しなかったファイル：{failed}件、確かめるべきページのあるファイル：{check}件",
+  "context": "",
+  "en": "Exported files: {done}, files not exported: {failed}, files with pages to check: {check}"
+ },
+ {
+  "ja": "出力しています…",
+  "context": "",
+  "en": "Exporting…"
+ },
+ {
+  "ja": "出力しました",
+  "context": "",
+  "en": "Exported"
+ },
+ {
+  "ja": "出力先に、同じ名前のファイルがすでにあります。上書きしますか？",
+  "context": "",
+  "en": "Files with the same names already exist in the output folder. Overwrite them?"
+ },
+ {
+  "ja": "出力先に同じ名前のファイルがあります（{name}）",
+  "context": "",
+  "en": "A file with the same name exists in the output folder ({name})"
+ },
+ {
+  "ja": "出力先に同じ名前のファイルがあります（{out}）。上書きするときは --overwrite を付けてください。",
+  "context": "",
+  "en": "A file with the same name exists in the output folder ({out}). To overwrite it, add --overwrite."
+ },
+ {
+  "ja": "出力先のパスが長すぎます（{out}）。出力先のフォルダを浅い場所（ドライブのすぐ下など）にすると出力できます。",
+  "context": "",
+  "en": "The output path is too long ({out}). It can be exported if you choose an output folder near the top of the drive (for example, directly under the drive)."
+ },
+ {
+  "ja": "出力先のパスが長すぎるため、出力できません。",
+  "context": "",
+  "en": "The files cannot be exported, because the output paths are too long."
+ },
+ {
+  "ja": "出力先のフォルダ",
+  "context": "文の中",
+  "en": "the output folder"
+ },
+ {
+  "ja": "出力先のフォルダがありません：{folder}",
+  "context": "",
+  "en": "The output folder does not exist: {folder}"
+ },
+ {
+  "ja": "出力先のフォルダを --out で指定してください。",
+  "context": "",
+  "en": "Specify the output folder with --out."
+ },
+ {
+  "ja": "出力先のフォルダを作れませんでした（{error}）: {folder}",
+  "context": "",
+  "en": "Could not create the output folder ({error}): {folder}"
+ },
+ {
+  "ja": "出力先のフォルダを浅い場所（ドライブのすぐ下など）にすると出力できます。",
+  "context": "",
+  "en": "They can be exported if you choose an output folder near the top of the drive (for example, directly under the drive)."
+ },
+ {
+  "ja": "出力先のフォルダを開く",
+  "context": "",
+  "en": "Open output folder"
+ },
+ {
+  "ja": "出力先の同じ名前のファイルを、ほかのソフトが開いている可能性があります（{error}）",
+  "context": "",
+  "en": "Another program may have the file with the same name in the output folder open ({error})"
+ },
+ {
+  "ja": "出力先：{folder}",
+  "context": "",
+  "en": "Output folder: {folder}"
+ },
+ {
+  "ja": "出力済み：{done}／{count}ファイル",
+  "context": "",
+  "en": "Exported: {done}/{count} files"
+ },
+ {
+  "ja": "削除",
+  "context": "",
+  "en": "Delete"
+ },
+ {
+  "ja": "削除 {count}",
+  "context": "",
+  "en": "Deleted {count}"
+ },
+ {
+  "ja": "削除したので、このファイルのほかのページを出力できます。",
+  "context": "",
+  "en": "Because this page is deleted, the other pages of this file can be exported."
+ },
+ {
+  "ja": "削除したページ　墨消しPDFに入れません。削除を取り消すと元に戻ります",
+  "context": "",
+  "en": "Deleted page: not included in the redacted PDF. Click \"Restore page\" to include it again"
+ },
+ {
+  "ja": "削除したページ（墨消しPDFに入れません）",
+  "context": "",
+  "en": "Deleted page (not included in the redacted PDF)"
+ },
+ {
+  "ja": "削除しています…",
+  "context": "",
+  "en": "Deleting…"
+ },
+ {
+  "ja": "削除しました",
+  "context": "",
+  "en": "Deleted the form"
+ },
+ {
+  "ja": "削除する",
+  "context": "",
+  "en": "Delete"
+ },
+ {
+  "ja": "削除できませんでした。{error}",
+  "context": "",
+  "en": "Could not delete the form. {error}"
+ },
+ {
+  "ja": "削除を取り消す",
+  "context": "",
+  "en": "Restore page"
+ },
+ {
+  "ja": "削除（出力しない）",
+  "context": "",
+  "en": "Deleted (not exported)"
+ },
+ {
+  "ja": "前のインストールは、そのままです。",
+  "context": "",
+  "en": "The previous installation is unchanged."
+ },
+ {
+  "ja": "前のフォルダの様式を、選んだフォルダにコピーしますか？",
+  "context": "",
+  "en": "Copy the forms in the previous folder to the selected folder?"
+ },
+ {
+  "ja": "前のページ",
+  "context": "",
+  "en": "Previous page"
+ },
+ {
+  "ja": "前の版を「history」に移せませんでした（{error}）",
+  "context": "",
+  "en": "Could not move the previous revision to \"history\" ({error})"
+ },
+ {
+  "ja": "前・次のページに移る",
+  "context": "",
+  "en": "Go to the previous or next page"
+ },
+ {
+  "ja": "前回の起動で、ツールが閉じる操作をしないまま終わりました（ウィンドウが急に消えた場合など）。\n記録：{path}\nこの記録は、原因の調査に役立つ場合があります。",
+  "context": "",
+  "en": "The last time the tool was started, it ended without being closed (for example, the window suddenly disappeared).\nLog: {path}\nThis record may help investigate the cause."
+ },
+ {
+  "ja": "動かす",
+  "context": "",
+  "en": "Move"
+ },
+ {
+  "ja": "右に90度回す",
+  "context": "",
+  "en": "Rotate right 90°"
+ },
+ {
+  "ja": "右のボタンを押しながらドラッグ",
+  "context": "",
+  "en": "Drag with the right mouse button held down"
+ },
+ {
+  "ja": "名前",
+  "context": "",
+  "en": "Name"
+ },
+ {
+  "ja": "名前の末尾が「_redacted」か「_redacted_数字」のファイルは、墨消し済みのPDFとみなして開きません（「ファイルを開く」で選べば開けます）。",
+  "context": "",
+  "en": "Files whose names end with \"_redacted\" or \"_redacted_<number>\" are treated as already redacted PDFs and are not opened. To open one, select it with \"Open files\"."
+ },
+ {
+  "ja": "名前（name）がありません",
+  "context": "",
+  "en": "The name (name) is missing"
+ },
+ {
+  "ja": "名前（name）に使えない文字（制御文字）があります",
+  "context": "",
+  "en": "The name (name) contains characters that cannot be used (control characters)"
+ },
+ {
+  "ja": "名前（枠の説明に出る）",
+  "context": "",
+  "en": "Name (shown in the frame tooltip)"
+ },
+ {
+  "ja": "墨消しPDFの出力先のフォルダを選ぶ",
+  "context": "",
+  "en": "Select output folder for redacted PDFs"
+ },
+ {
+  "ja": "墨消しPDFをまだ出力していないファイルが{count}件あります。作業を破棄しますか？",
+  "context": "",
+  "en": [
+   "{count} file has not been exported as a redacted PDF yet. Discard your work?",
+   "{count} files have not been exported as redacted PDFs yet. Discard your work?"
+  ]
+ },
+ {
+  "ja": "墨消しPDFを出力",
+  "context": "",
+  "en": "Export redacted PDF"
+ },
+ {
+  "ja": "墨消ししない",
+  "context": "",
+  "en": "Do not redact"
+ },
+ {
+  "ja": "墨消ししない",
+  "context": "状態",
+  "en": "not redacted"
+ },
+ {
+  "ja": "墨消ししない（解除した欄）",
+  "context": "",
+  "en": "Not redacted (fields turned off)"
+ },
+ {
+  "ja": "墨消しする",
+  "context": "",
+  "en": "Redact"
+ },
+ {
+  "ja": "墨消しする",
+  "context": "状態",
+  "en": "redacted"
+ },
+ {
+  "ja": "墨消しする・しないの切り替え",
+  "context": "",
+  "en": "toggle redaction"
+ },
+ {
+  "ja": "墨消しする・しないを切り替える",
+  "context": "",
+  "en": "Turn redaction on or off"
+ },
+ {
+  "ja": "墨消しする範囲",
+  "context": "",
+  "en": "Redaction areas"
+ },
+ {
+  "ja": "墨消しする範囲と、見本から消す範囲の外は、見本の画像として、そのまま様式のフォルダに保存されます。記入のない帳票のスキャンから登録してください。",
+  "context": "",
+  "en": "Everything outside the redaction areas and the erase areas is saved as is in the forms folder as the sample image. Register the form from a scan of a document without entries."
+ },
+ {
+  "ja": "墨消しする範囲の大きさが正しくありません（{kind}）",
+  "context": "",
+  "en": "Invalid size of a redaction area ({kind})"
+ },
+ {
+  "ja": "墨消しする範囲を1つ以上描いてください。",
+  "context": "",
+  "en": "Draw at least one redaction area."
+ },
+ {
+  "ja": "墨消しする範囲を描く",
+  "context": "",
+  "en": "Draw redaction areas"
+ },
+ {
+  "ja": "墨消しなし",
+  "context": "",
+  "en": "No redaction"
+ },
+ {
+  "ja": "墨消しに使う様式",
+  "context": "",
+  "en": "Forms used for redaction"
+ },
+ {
+  "ja": "墨消しスタジオ",
+  "context": "",
+  "en": "Sumikeshi Studio"
+ },
+ {
+  "ja": "墨消し済みのPDFを{count}件除きました",
+  "context": "",
+  "en": [
+   "Skipped {count} already redacted PDF",
+   "Skipped {count} already redacted PDFs"
+  ]
+ },
+ {
+  "ja": "墨消し済みのPDFを{count}件除きました。",
+  "context": "",
+  "en": [
+   "Skipped {count} already redacted PDF.",
+   "Skipped {count} already redacted PDFs."
+  ]
+ },
+ {
+  "ja": "壊れています（CRC が合いません）",
+  "context": "",
+  "en": "is broken (CRC mismatch)"
+ },
+ {
+  "ja": "壊れています（画像のデータの大きさが合いません）",
+  "context": "",
+  "en": "is broken (the size of the image data does not match)"
+ },
+ {
+  "ja": "壊れています（画像のデータを展開できません）",
+  "context": "",
+  "en": "is broken (the image data cannot be decompressed)"
+ },
+ {
+  "ja": "変更",
+  "context": "",
+  "en": "Change"
+ },
+ {
+  "ja": "変更しない",
+  "context": "",
+  "en": "Keep current folder"
+ },
+ {
+  "ja": "大きすぎます（縦横の上限は{limit}画素）",
+  "context": "",
+  "en": "is too large (the limit is {limit} pixels per side)"
+ },
+ {
+  "ja": "尋ねているあいだに様式のフォルダ（{folder}）に様式が保存されたため、サンプルの様式は入れませんでした。",
+  "context": "",
+  "en": "The sample forms were not added because forms were saved to the forms folder ({folder}) while you were being asked."
+ },
+ {
+  "ja": "少し待ってから、ツールを起動し直してください。",
+  "context": "",
+  "en": "Wait a moment, and then start the tool again."
+ },
+ {
+  "ja": "左に90度回す",
+  "context": "",
+  "en": "Rotate left 90°"
+ },
+ {
+  "ja": "左の一覧でページを選んで Delete",
+  "context": "",
+  "en": "Select a page in the list on the left and press Delete"
+ },
+ {
+  "ja": "左右",
+  "context": "",
+  "en": "Left and right"
+ },
+ {
+  "ja": "帳票が{count}枚写っています（{names}）",
+  "context": "",
+  "en": [
+   "{count} document is in the image ({names})",
+   "{count} documents are in the image ({names})"
+  ]
+ },
+ {
+  "ja": "帳票を墨消しする",
+  "context": "",
+  "en": "Redact documents"
+ },
+ {
+  "ja": "帳票：{form}",
+  "context": "",
+  "en": "Form: {form}"
+ },
+ {
+  "ja": "引数（{arguments}）が決まりに合わないため、サンプルの様式は入れませんでした。--samples は y か n にしてください。",
+  "context": "",
+  "en": "The sample forms were not added because the arguments ({arguments}) are not valid. Use y or n for --samples."
+ },
+ {
+  "ja": "想定していないエラーが起きました（{kind}）。",
+  "context": "",
+  "en": "An unexpected error occurred ({kind})."
+ },
+ {
+  "ja": "戻さない",
+  "context": "",
+  "en": "Keep current folder"
+ },
+ {
+  "ja": "手で追加した範囲",
+  "context": "",
+  "en": "Manually added area"
+ },
+ {
+  "ja": "手で追加した範囲を右クリック",
+  "context": "",
+  "en": "Right-click a manually added area"
+ },
+ {
+  "ja": "拡大",
+  "context": "",
+  "en": "Zoom in"
+ },
+ {
+  "ja": "操作",
+  "context": "",
+  "en": "Actions"
+ },
+ {
+  "ja": "操作の説明",
+  "context": "",
+  "en": "How to use"
+ },
+ {
+  "ja": "新しいバージョンのツールで保存された様式です。編集するには、ツールを新しいバージョンに更新してください。",
+  "context": "",
+  "en": "This form was saved with a newer version of the tool. To edit it, update the tool to the newer version."
+ },
+ {
+  "ja": "新しいバージョンのツールで保存された様式です（フォーマットの番号 {format}）。ツールを新しいバージョンに更新してください。",
+  "context": "",
+  "en": "This form was saved with a newer version of the tool (format number {format}). Update the tool to the newer version."
+ },
+ {
+  "ja": "新しいページで、次の範囲の枠の線が見つかりませんでした：{names}。「枠の線」の列を確かめてください。",
+  "context": "",
+  "en": [
+   "The frame lines of the following area could not be found on the new page: {names}. Check the \"Frame lines\" column.",
+   "The frame lines of the following areas could not be found on the new page: {names}. Check the \"Frame lines\" column."
+  ]
+ },
+ {
+  "ja": "新しいページを、今の見本と位置合わせしています…",
+  "context": "",
+  "en": "Aligning the new page with the current sample image…"
+ },
+ {
+  "ja": "新しいページを確かめています…",
+  "context": "",
+  "en": "Checking the new page…"
+ },
+ {
+  "ja": "新しい様式として登録を続ける",
+  "context": "",
+  "en": "Continue registering as a new form"
+ },
+ {
+  "ja": "新しい様式を登録",
+  "context": "",
+  "en": "Register new form"
+ },
+ {
+  "ja": "新しい用紙にするページを選び、「このページを使う」を押してください",
+  "context": "",
+  "en": "Select the page to use as the new sample image and click \"Use this page\""
+ },
+ {
+  "ja": "新しい用紙の PDF・画像を選んでください",
+  "context": "",
+  "en": "Select a PDF or image of the new sheet"
+ },
+ {
+  "ja": "新しい用紙を、どこから開きますか？",
+  "context": "",
+  "en": "Where do you want to open the new sheet from?"
+ },
+ {
+  "ja": "既定の場所",
+  "context": "",
+  "en": "default location"
+ },
+ {
+  "ja": "既定の場所に戻す",
+  "context": "",
+  "en": "Use default location"
+ },
+ {
+  "ja": "既定の場所（{default}）には様式がありません。今のフォルダ（{current}）の様式{count}件を、既定の場所にコピーできます。今のフォルダの様式は消えません。",
+  "context": "",
+  "en": [
+   "The default location ({default}) has no forms. You can copy the {count} form in the current folder ({current}) to the default location. The form in the current folder is not deleted.",
+   "The default location ({default}) has no forms. You can copy the {count} forms in the current folder ({current}) to the default location. The forms in the current folder are not deleted."
+  ]
+ },
+ {
+  "ja": "既定の場所（{default}）の様式{count}件を使います。今のフォルダ（{current}）の様式は消えませんが、この PC では使わなくなります。",
+  "context": "",
+  "en": [
+   "The {count} form in the default location ({default}) will be used. The forms in the current folder ({current}) are not deleted, but they will no longer be used on this PC.",
+   "The {count} forms in the default location ({default}) will be used. The forms in the current folder ({current}) are not deleted, but they will no longer be used on this PC."
+  ]
+ },
+ {
+  "ja": "既定の場所：{default}。今のフォルダ（{current}）の様式は消えませんが、この PC では使わなくなります。",
+  "context": "",
+  "en": "Default location: {default}. The forms in the current folder ({current}) are not deleted, but they will no longer be used on this PC."
+ },
+ {
+  "ja": "既定の様式のフォルダ（{folder}）を読めないため、サンプルの様式は入れませんでした（{error}）。インストールは続けます。",
+  "context": "",
+  "en": "The sample forms were not added because the default forms folder ({folder}) could not be read ({error}). Setup continues."
+ },
+ {
+  "ja": "未表示",
+  "context": "",
+  "en": "Not viewed"
+ },
+ {
+  "ja": "枠の中をドラッグ",
+  "context": "",
+  "en": "Drag inside a frame"
+ },
+ {
+  "ja": "枠の線",
+  "context": "",
+  "en": "Frame lines"
+ },
+ {
+  "ja": "枠の線：印刷された枠の線に合わせて墨消しする辺です。「なし」の範囲は、描いたとおりに墨消しされ、写真など、帳票が見本と違う大きさで写っているページでだけ「⚠ 要確認」が付きます。",
+  "context": "",
+  "en": "Frame lines: the sides fitted to the printed frame lines for redaction. Areas with \"None\" are redacted as drawn, and marked \"⚠ Review\" only when the document appears at a different size from the sample image, as in photos."
+ },
+ {
+  "ja": "枠の角をドラッグ",
+  "context": "",
+  "en": "Drag a corner of a frame"
+ },
+ {
+  "ja": "様式",
+  "context": "",
+  "en": "Form"
+ },
+ {
+  "ja": "様式",
+  "context": "一覧の題名",
+  "en": "Forms"
+ },
+ {
+  "ja": "様式{names}のどれか決められず、『{first}』で墨消ししました",
+  "context": "",
+  "en": "The form could not be determined among {names}, so the page was redacted with \"{first}\""
+ },
+ {
+  "ja": "様式{names}の見本にも類似しています。",
+  "context": "",
+  "en": [
+   "It is also similar to the sample image of the form {names}.",
+   "It is also similar to the sample images of the forms {names}."
+  ]
+ },
+ {
+  "ja": "様式「{name}」の見本の画像が大きすぎます。（{path}）",
+  "context": "",
+  "en": "The sample image of the form \"{name}\" is too large. ({path})"
+ },
+ {
+  "ja": "様式「{name}」の見本の画像を、画像として読めません。（{path}）",
+  "context": "",
+  "en": "The sample image of the form \"{name}\" cannot be read as an image. ({path})"
+ },
+ {
+  "ja": "様式「{name}」の見本の画像を読めません。（{path}）",
+  "context": "",
+  "en": "Cannot read the sample image of the form \"{name}\". ({path})"
+ },
+ {
+  "ja": "様式「{name}」を削除しますか？\n様式のファイルは、様式のフォルダの「history」に移します。様式のフォルダを使う全員の PC で、この様式を使わなくなります。",
+  "context": "",
+  "en": "Delete the form \"{name}\"?\nThe form files will be moved to \"history\" in the forms folder. The form will no longer be used on any PC that uses the forms folder."
+ },
+ {
+  "ja": "様式『{first}』か『{second}』か決められず、『{first}』で墨消ししました",
+  "context": "",
+  "en": "The form could not be determined between \"{first}\" and \"{second}\", so the page was redacted with \"{first}\""
+ },
+ {
+  "ja": "様式『{name}』を開く",
+  "context": "",
+  "en": "Open the form \"{name}\""
+ },
+ {
+  "ja": "様式で決めた欄",
+  "context": "",
+  "en": "Fields defined in the form"
+ },
+ {
+  "ja": "様式にするページを選び、「このページを使う」を押してください",
+  "context": "",
+  "en": "Select the page to use for the form and click \"Use this page\""
+ },
+ {
+  "ja": "様式にする用紙の PDF・画像を選んでください",
+  "context": "",
+  "en": "Select a PDF or image of the sheet for the form"
+ },
+ {
+  "ja": "様式にする用紙を、どこから開きますか？",
+  "context": "",
+  "en": "Where do you want to open the sheet for the form from?"
+ },
+ {
+  "ja": "様式のフォルダがありません。",
+  "context": "",
+  "en": "There is no forms folder."
+ },
+ {
+  "ja": "様式のフォルダに様式がありません。このままファイルを開くと、どのページも「様式不明」になり、墨消しする欄が自動では決まりません。「サンプルの様式を入れる」で、国税庁の様式を入れられます。ほかの帳票は、「様式を編集」の「新しい様式を登録」で登録できます。",
+  "context": "",
+  "en": "The forms folder has no forms. If you open files now, every page becomes \"Unknown form\", and the fields to redact are not set automatically. You can add the NTA forms with \"Add sample forms\". You can register other documents with \"Register new form\" in \"Edit forms\"."
+ },
+ {
+  "ja": "様式のフォルダを既定の場所に戻しますか？",
+  "context": "",
+  "en": "Use the default location for the forms folder?"
+ },
+ {
+  "ja": "様式のフォルダを確かめています…",
+  "context": "",
+  "en": "Checking the forms folder…"
+ },
+ {
+  "ja": "様式のフォルダを読み書きしています。終わってから閉じてください。",
+  "context": "",
+  "en": "The forms folder is being read or written. Close the window after it finishes."
+ },
+ {
+  "ja": "様式のフォルダを読めないため、ファイルを開けません。\n{folder}\n共有フォルダにつながっているか確かめてください。様式のフォルダは、起動の画面の「変更」で選び直せます。",
+  "context": "",
+  "en": "Files cannot be opened because the forms folder cannot be read.\n{folder}\nCheck that you are connected to the shared folder. You can select the forms folder again with \"Change\" on the start screen."
+ },
+ {
+  "ja": "様式のフォルダを読めません。{error}",
+  "context": "",
+  "en": "Cannot read the forms folder. {error}"
+ },
+ {
+  "ja": "様式のフォルダを読んでいます…",
+  "context": "",
+  "en": "Reading the forms folder…"
+ },
+ {
+  "ja": "様式のフォルダを読んでいます。",
+  "context": "",
+  "en": "Reading the forms folder."
+ },
+ {
+  "ja": "様式のフォルダを選ぶ",
+  "context": "",
+  "en": "Select forms folder"
+ },
+ {
+  "ja": "様式のフォルダ（{folder}）に、サンプルの様式を入れました",
+  "context": "",
+  "en": "Added the sample forms to the forms folder ({folder})"
+ },
+ {
+  "ja": "様式のフォルダ（{folder}）に、サンプルの様式を入れました：{names}",
+  "context": "",
+  "en": "Added the sample forms to the forms folder ({folder}): {names}"
+ },
+ {
+  "ja": "様式のフォルダ（{folder}）に様式がありません。サンプルとして、国税庁の様式（{names}）を入れますか？ 入れるときは Y、入れないときは N を入力して Enter を押してください（何も入力せずに Enter を押すと入れます）。[Y/n]",
+  "context": "",
+  "en": "The forms folder ({folder}) has no forms. Add the National Tax Agency forms ({names}) as samples? Type Y to add them or N not to add them, and then press Enter (press Enter without typing anything to add them). [Y/n]"
+ },
+ {
+  "ja": "様式のフォルダ（{folder}）に様式がありません。サンプルとして、次の国税庁の様式を入れますか？",
+  "context": "",
+  "en": "The forms folder ({folder}) has no forms. Add the following National Tax Agency forms as samples?"
+ },
+ {
+  "ja": "様式のフォルダ（{folder}）に様式があるため、サンプルの様式は入れません。",
+  "context": "",
+  "en": "The sample forms are not added because the forms folder ({folder}) already has forms."
+ },
+ {
+  "ja": "様式のフォルダ：{folder}",
+  "context": "",
+  "en": "Forms folder: {folder}"
+ },
+ {
+  "ja": "様式のフォルダ：{folder}（使う様式 {count}件）",
+  "context": "",
+  "en": [
+   "Forms folder: {folder} ({count} form in use)",
+   "Forms folder: {folder} ({count} forms in use)"
+  ]
+ },
+ {
+  "ja": "様式のフォルダ：{path}（{origin}）",
+  "context": "",
+  "en": "Forms folder: {path} ({origin})"
+ },
+ {
+  "ja": "様式の名前",
+  "context": "",
+  "en": "Form name"
+ },
+ {
+  "ja": "様式の名前に使えない文字（制御文字）があります。",
+  "context": "",
+  "en": "The form name contains characters that cannot be used (control characters)."
+ },
+ {
+  "ja": "様式の名前を入れてください。",
+  "context": "",
+  "en": "Enter a name for the form."
+ },
+ {
+  "ja": "様式の変更の記録（changes.csv）に書けませんでした（{error}）",
+  "context": "",
+  "en": "Could not write to the form change log (changes.csv) ({error})"
+ },
+ {
+  "ja": "様式の編集",
+  "context": "",
+  "en": "Edit forms"
+ },
+ {
+  "ja": "様式の編集：{name}",
+  "context": "",
+  "en": "Edit form: {name}"
+ },
+ {
+  "ja": "様式の編集：{name}（新しい用紙への置き換え）",
+  "context": "",
+  "en": "Edit form: {name} (replacing the sample image)"
+ },
+ {
+  "ja": "様式をコピーしています…",
+  "context": "",
+  "en": "Copying the forms…"
+ },
+ {
+  "ja": "様式をコピーできませんでした。様式のフォルダは前のフォルダのままです。原因を取り除いてから、もう一度お試しください。",
+  "context": "",
+  "en": "Could not copy the forms. The forms folder is still the previous folder. Remove the cause, and then try again."
+ },
+ {
+  "ja": "様式を判別できず、墨消ししていません",
+  "context": "",
+  "en": "The form could not be identified, so this page is not redacted"
+ },
+ {
+  "ja": "様式を判別できない用紙も写っていて、その用紙は墨消ししていません",
+  "context": "",
+  "en": "Another sheet whose form could not be identified is also in the image, and that sheet is not redacted"
+ },
+ {
+  "ja": "様式を登録",
+  "context": "",
+  "en": "Register form"
+ },
+ {
+  "ja": "様式を編集",
+  "context": "",
+  "en": "Edit forms"
+ },
+ {
+  "ja": "様式を読めないため、ファイルを開けません。\n{error}",
+  "context": "",
+  "en": "Files cannot be opened because the forms cannot be read.\n{error}"
+ },
+ {
+  "ja": "様式を読めませんでした。{error}",
+  "context": "",
+  "en": "Could not read the forms. {error}"
+ },
+ {
+  "ja": "様式不明",
+  "context": "",
+  "en": "Unknown form"
+ },
+ {
+  "ja": "欄 {auto}",
+  "context": "",
+  "en": "Fields {auto}"
+ },
+ {
+  "ja": "欄 {auto}（解除 {off}）",
+  "context": "",
+  "en": "Fields {auto} (off {off})"
+ },
+ {
+  "ja": "欄・範囲をクリック",
+  "context": "",
+  "en": "Click a field or area"
+ },
+ {
+  "ja": "次のファイルには、表示していないページがあります。",
+  "context": "",
+  "en": "The following files have pages that you have not viewed."
+ },
+ {
+  "ja": "次のファイルは、処理できないページがあるため出力しません。ほかのファイルを出力しますか？",
+  "context": "",
+  "en": "The following files are not exported because they have pages that failed. Export the other files?"
+ },
+ {
+  "ja": "次のファイルは、出力先のパスが長すぎるため出力しません。ほかのファイルを出力しますか？",
+  "context": "",
+  "en": "The following files are not exported because their output paths are too long. Export the other files?"
+ },
+ {
+  "ja": "次のファイルは開けませんでした。",
+  "context": "",
+  "en": "The following files could not be opened."
+ },
+ {
+  "ja": "次のファイルは開けませんでした。ほかのファイルは開きます。",
+  "context": "",
+  "en": "The following files could not be opened. The other files will be opened."
+ },
+ {
+  "ja": "次のページ",
+  "context": "",
+  "en": "Next page"
+ },
+ {
+  "ja": "次の様式を読めないため、ファイルを開けません。",
+  "context": "",
+  "en": "Files cannot be opened because the following forms cannot be read."
+ },
+ {
+  "ja": "止められた部品を{count}回読み込み直して、ツールの部品をすべて読み込めました（{seconds}）。",
+  "context": "",
+  "en": [
+   "All components of the tool were loaded after {count} retry ({seconds}).",
+   "All components of the tool were loaded after {count} retries ({seconds})."
+  ]
+ },
+ {
+  "ja": "消す範囲{number}",
+  "context": "",
+  "en": "Erase area {number}"
+ },
+ {
+  "ja": "準備しています…",
+  "context": "",
+  "en": "Preparing…"
+ },
+ {
+  "ja": "版",
+  "context": "",
+  "en": "Revision"
+ },
+ {
+  "ja": "版（revision）が正しくありません",
+  "context": "",
+  "en": "Invalid revision (revision)"
+ },
+ {
+  "ja": "状態",
+  "context": "",
+  "en": "Status"
+ },
+ {
+  "ja": "用紙が多いため、{count}枚を超える分は墨消ししていません",
+  "context": "",
+  "en": "Many sheets are in the image, so the sheets beyond {count} are not redacted"
+ },
+ {
+  "ja": "用紙を置き換える",
+  "context": "",
+  "en": "Replace sample image"
+ },
+ {
+  "ja": "用紙：{name}",
+  "context": "",
+  "en": "Sheet: {name}"
+ },
+ {
+  "ja": "用紙：まだ開いていません",
+  "context": "",
+  "en": "Sheet: not opened yet"
+ },
+ {
+  "ja": "画像が大きすぎます（{width}×{height}画素）",
+  "context": "",
+  "en": "The image is too large ({width} × {height} pixels)"
+ },
+ {
+  "ja": "画像の圧縮に失敗しました",
+  "context": "",
+  "en": "Could not compress the image"
+ },
+ {
+  "ja": "画像を開けません: {name}",
+  "context": "",
+  "en": "Cannot open the image: {name}"
+ },
+ {
+  "ja": "直下だけ",
+  "context": "",
+  "en": "This folder only"
+ },
+ {
+  "ja": "知らない引数です：{arg}",
+  "context": "",
+  "en": "Unknown argument: {arg}"
+ },
+ {
+  "ja": "確認 {viewed}／{total}",
+  "context": "",
+  "en": "Viewed {viewed}/{total}"
+ },
+ {
+  "ja": "第{revision}版",
+  "context": "",
+  "en": "Revision {revision}"
+ },
+ {
+  "ja": "範囲",
+  "context": "",
+  "en": "Areas"
+ },
+ {
+  "ja": "範囲",
+  "context": "表の見出し",
+  "en": "Area"
+ },
+ {
+  "ja": "範囲{names}に記入があるようです。",
+  "context": "",
+  "en": "The areas {names} seem to have entries."
+ },
+ {
+  "ja": "範囲{number}",
+  "context": "",
+  "en": "Area {number}"
+ },
+ {
+  "ja": "範囲の削除",
+  "context": "",
+  "en": "delete area"
+ },
+ {
+  "ja": "範囲の移動・大きさの変更",
+  "context": "",
+  "en": "move or resize area"
+ },
+ {
+  "ja": "範囲の追加",
+  "context": "",
+  "en": "add area"
+ },
+ {
+  "ja": "範囲を自動で枠の線に合わせる",
+  "context": "",
+  "en": "Fit areas to frame lines automatically"
+ },
+ {
+  "ja": "範囲を追加する",
+  "context": "",
+  "en": "Add an area"
+ },
+ {
+  "ja": "範囲（{key}）が正しくありません",
+  "context": "",
+  "en": "Invalid areas ({key})"
+ },
+ {
+  "ja": "範囲（{key}）が用紙の外にあります（{name}）",
+  "context": "",
+  "en": "An area ({key}) is outside the paper ({name})"
+ },
+ {
+  "ja": "範囲（{key}）の枠の線（frame）が正しくありません",
+  "context": "",
+  "en": "Invalid frame lines (frame) of the areas ({key})"
+ },
+ {
+  "ja": "約{count}秒",
+  "context": "",
+  "en": [
+   "about {count} second",
+   "about {count} seconds"
+  ]
+ },
+ {
+  "ja": "編集",
+  "context": "",
+  "en": "Edit"
+ },
+ {
+  "ja": "縮小",
+  "context": "",
+  "en": "Zoom out"
+ },
+ {
+  "ja": "罫線の一致度の下限",
+  "context": "",
+  "en": "Minimum line match"
+ },
+ {
+  "ja": "罫線の一致度の下限（line_match）が正しくありません",
+  "context": "",
+  "en": "Invalid minimum line match (line_match)"
+ },
+ {
+  "ja": "置き換える",
+  "context": "",
+  "en": "Replace"
+ },
+ {
+  "ja": "表示していないページは、墨消しの範囲が確認されないまま出力されます。",
+  "context": "",
+  "en": "Pages not viewed are exported without their redaction areas being checked."
+ },
+ {
+  "ja": "表示していないページを確かめずに出力しますか？",
+  "context": "",
+  "en": "Export without checking the pages not viewed?"
+ },
+ {
+  "ja": "表示しているページを削除する（左の一覧でページを選んで Delete キーを押しても削除できます）",
+  "context": "",
+  "en": "Delete the page shown (you can also select a page in the list on the left and press the Delete key)"
+ },
+ {
+  "ja": "表示の準備をしています…",
+  "context": "",
+  "en": "Preparing the page for display…"
+ },
+ {
+  "ja": "見本から消す",
+  "context": "",
+  "en": "Erase"
+ },
+ {
+  "ja": "見本から消す範囲",
+  "context": "",
+  "en": "Erase areas"
+ },
+ {
+  "ja": "見本から消す範囲を描く",
+  "context": "",
+  "en": "Draw erase areas of the sample image"
+ },
+ {
+  "ja": "見本に類似した様式が2つ以上あるページで、どの様式かを題名から判別するのに使います。",
+  "context": "",
+  "en": "Used to identify the form from the title on pages that are similar to the sample images of two or more forms."
+ },
+ {
+  "ja": "見本の画像が大きすぎます（ファイルの上限は{limit}MB）",
+  "context": "",
+  "en": "The sample image is too large (the file size limit is {limit} MB)"
+ },
+ {
+  "ja": "見本の画像のファイル名（image）が正しくありません",
+  "context": "",
+  "en": "Invalid sample image file name (image)"
+ },
+ {
+  "ja": "見本の画像の名前を決められませんでした（{name} など）",
+  "context": "",
+  "en": "Could not decide the file name of the sample image ({name}, etc.)"
+ },
+ {
+  "ja": "見本の画像の大きさが、様式の情報（size）と合いません",
+  "context": "",
+  "en": "The size of the sample image does not match the form information (size)"
+ },
+ {
+  "ja": "見本の画像は、墨消しする範囲の外がそのまま様式のフォルダに保存されます。記入のない帳票のスキャンから登録してください。\n登録を続けますか？",
+  "context": "",
+  "en": "Everything outside the redaction areas of the sample image is saved as is in the forms folder. Register the form from a scan of a document without entries.\nContinue registering?"
+ },
+ {
+  "ja": "見本の画像は、墨消しする範囲の外がそのまま様式のフォルダに保存されます。記入のない帳票のスキャンに置き換えてください。\n置き換えを続けますか？",
+  "context": "",
+  "en": "Everything outside the redaction areas of the sample image is saved as is in the forms folder. Replace it with a scan of a document without entries.\nContinue replacing?"
+ },
+ {
+  "ja": "見本の画像を PNG にできませんでした",
+  "context": "",
+  "en": "Could not convert the sample image to PNG"
+ },
+ {
+  "ja": "見本の画像を「history」に移せませんでした（{error}）",
+  "context": "",
+  "en": "Could not move the sample image to \"history\" ({error})"
+ },
+ {
+  "ja": "見本の画像を読めません。{error}",
+  "context": "",
+  "en": "Cannot read the sample image. {error}"
+ },
+ {
+  "ja": "見本の画像を読んでいます…",
+  "context": "",
+  "en": "Reading the sample image…"
+ },
+ {
+  "ja": "見本の画像（{file}）が{problem}",
+  "context": "",
+  "en": "The sample image ({file}) {problem}"
+ },
+ {
+  "ja": "見本の画像（{file}）を読めません",
+  "context": "",
+  "en": "Cannot read the sample image ({file})"
+ },
+ {
+  "ja": "見本の罫線（lines）が正しくありません",
+  "context": "",
+  "en": "Invalid ruled lines of the sample image (lines)"
+ },
+ {
+  "ja": "見本の罫線（lines）が用紙の外にあるか、正しくありません",
+  "context": "",
+  "en": "Ruled lines of the sample image (lines) are outside the paper or invalid"
+ },
+ {
+  "ja": "解析しています…",
+  "context": "",
+  "en": "Analyzing…"
+ },
+ {
+  "ja": "解析のプロセスが途中で終了しました。",
+  "context": "",
+  "en": "The analysis process ended unexpectedly."
+ },
+ {
+  "ja": "解析のプロセスを起動できませんでした。",
+  "context": "",
+  "en": "Could not start the analysis process."
+ },
+ {
+  "ja": "解析中…",
+  "context": "",
+  "en": "Analyzing…"
+ },
+ {
+  "ja": "解析中：残り {count}ページ",
+  "context": "",
+  "en": [
+   "Analyzing: {count} page left",
+   "Analyzing: {count} pages left"
+  ]
+ },
+ {
+  "ja": "記入と歪みを確かめられませんでした。{error}",
+  "context": "",
+  "en": "Could not check for entries and distortion. {error}"
+ },
+ {
+  "ja": "読み直す",
+  "context": "",
+  "en": "Reload"
+ },
+ {
+  "ja": "読み終わりしだい選んだファイルを開き、今のファイルは閉じます。そのため、今のファイルは編集できません",
+  "context": "",
+  "en": "The selected files open as soon as reading finishes, and the current file is closed. You cannot edit the current file until then"
+ },
+ {
+  "ja": "読めた題名を、「{heading}」の欄の最後の行に入れました。年分と帳票の名前の語だけをスペースで区切って残し（例：令和8年分　扶養控除等）、ほかの語は消してください。",
+  "context": "",
+  "en": "The title that was read was added as the last line of the \"{heading}\" box. Keep only the words for the year and the document name, separated by spaces (example: 2026 Withholding), and delete the other words."
+ },
+ {
+  "ja": "識別子（id）がファイル名と合いません",
+  "context": "",
+  "en": "The ID (id) does not match the file name"
+ },
+ {
+  "ja": "起動の準備ができませんでした",
+  "context": "",
+  "en": "Preparation failed"
+ },
+ {
+  "ja": "起動の準備をしています…",
+  "context": "",
+  "en": "Preparing…"
+ },
+ {
+  "ja": "起動の画面で「使う」のチェックを外した様式です。その帳票のページは、自動で墨消しされません",
+  "context": "",
+  "en": "Forms with \"Use\" unchecked on the start screen. Pages of those documents are not redacted automatically"
+ },
+ {
+  "ja": "起動の画面で「様式を編集」を押し、その様式を削除してください（様式のファイルの誤りを修正してもかまいません）。起動の画面で、その様式の「使う」のチェックを外しても、ファイルを開けます。",
+  "context": "",
+  "en": "On the start screen, click \"Edit forms\" and delete those forms (you may also fix the errors in the form files). You can also open files by unchecking \"Use\" for those forms on the start screen."
+ },
+ {
+  "ja": "起動の画面で選んだ様式のフォルダ（{folder}）に届かないため、サンプルの様式は入れませんでした（{error}）。インストールは続けます。そのフォルダにつながる状態で様式がなければ、起動の画面の「サンプルの様式を入れる」で入れられます。",
+  "context": "",
+  "en": "The sample forms were not added because the forms folder selected on the start screen ({folder}) could not be reached ({error}). Setup continues. When the folder can be reached and has no forms, you can add them with \"Add sample forms\" on the start screen."
+ },
+ {
+  "ja": "追加 {count}",
+  "context": "",
+  "en": "Added {count}"
+ },
+ {
+  "ja": "途中で切れているか、壊れています",
+  "context": "",
+  "en": "is cut off or broken"
+ },
+ {
+  "ja": "途中で止めました。残りの{count}件のファイルは処理していません。",
+  "context": "",
+  "en": [
+   "Stopped. The remaining {count} file was not processed.",
+   "Stopped. The remaining {count} files were not processed."
+  ]
+ },
+ {
+  "ja": "選んだフォルダ",
+  "context": "",
+  "en": "selected folder"
+ },
+ {
+  "ja": "選んだフォルダにはサブフォルダがあります。どのフォルダまでのファイルを開きますか？",
+  "context": "",
+  "en": "The selected folder contains subfolders. How far down do you want to open files?"
+ },
+ {
+  "ja": "選んだフォルダの様式を使います。",
+  "context": "",
+  "en": "The forms in the selected folder will be used."
+ },
+ {
+  "ja": "選んだフォルダ（{new}）には様式が{count}件あります。前のフォルダ（{old}）の様式は消えませんが、この PC では使わなくなります。",
+  "context": "",
+  "en": [
+   "The selected folder ({new}) has {count} form. The forms in the previous folder ({old}) are not deleted, but they will no longer be used on this PC.",
+   "The selected folder ({new}) has {count} forms. The forms in the previous folder ({old}) are not deleted, but they will no longer be used on this PC."
+  ]
+ },
+ {
+  "ja": "選んだフォルダ（{new}）には様式がありません。前のフォルダ（{old}）の様式{count}件をコピーできます。前のフォルダの様式は消えません。",
+  "context": "",
+  "en": [
+   "The selected folder ({new}) has no forms. You can copy the {count} form in the previous folder ({old}). The form in the previous folder is not deleted.",
+   "The selected folder ({new}) has no forms. You can copy the {count} forms in the previous folder ({old}). The forms in the previous folder are not deleted."
+  ]
+ },
+ {
+  "ja": "選んだページは、登録済みの様式『{name}』の見本に類似しています。",
+  "context": "",
+  "en": "The selected page is similar to the sample image of the registered form \"{name}\"."
+ },
+ {
+  "ja": "選んだページは、置き換える様式『{name}』よりも、様式『{other}』の見本に類似しています。置き換える様式が『{name}』で正しいか確かめてください。",
+  "context": "",
+  "en": "The selected page is more similar to the sample image of the form \"{other}\" than to the form being replaced, \"{name}\". Check that \"{name}\" is the right form to replace."
+ },
+ {
+  "ja": "長方形として大きさを変える",
+  "context": "",
+  "en": "Resize as a rectangle"
+ },
+ {
+  "ja": "閉じる",
+  "context": "",
+  "en": "Close"
+ },
+ {
+  "ja": "開いた後に、入力ファイルが変わっています（大きさか更新日時が違います）。開き直して確かめてから出力してください。",
+  "context": "",
+  "en": "The input file has changed since it was opened (its size or modification time is different). Open it again and check it before exporting."
+ },
+ {
+  "ja": "開いています（{done}／{total}件）",
+  "context": "",
+  "en": "Opening ({done}/{total} files)"
+ },
+ {
+  "ja": "開き終わりしだい、今のファイルは閉じます。そのため、今のファイルは編集できません",
+  "context": "",
+  "en": "The current file is closed as soon as opening finishes. You cannot edit the current file until then"
+ },
+ {
+  "ja": "開く",
+  "context": "",
+  "en": "Open"
+ },
+ {
+  "ja": "開ける PDF・画像のファイルがありませんでした。",
+  "context": "",
+  "en": "There were no PDF or image files that could be opened."
+ },
+ {
+  "ja": "題名での判別",
+  "context": "",
+  "en": "Identifying by title"
+ },
+ {
+  "ja": "題名に次の語があれば、この様式と判別します",
+  "context": "",
+  "en": "If the title contains the following words, the page is identified as this form"
+ },
+ {
+  "ja": "題名の語",
+  "context": "",
+  "en": "Title words"
+ },
+ {
+  "ja": "題名の語（{key}）が正しくありません",
+  "context": "",
+  "en": "Invalid title words ({key})"
+ },
+ {
+  "ja": "題名を読む",
+  "context": "",
+  "en": "Read title"
+ },
+ {
+  "ja": "題名を読めませんでした。",
+  "context": "",
+  "en": "Could not read the title."
+ },
+ {
+  "ja": "題名を読めませんでした。{error}",
+  "context": "",
+  "en": "Could not read the title. {error}"
+ },
+ {
+  "ja": "題名を読んでいます…",
+  "context": "",
+  "en": "Reading the title…"
+ },
+ {
+  "ja": "（{error}）",
+  "context": "",
+  "en": " ({error})"
+ }
+]

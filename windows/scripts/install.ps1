@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # 墨消しスタジオ（Sumikeshi Studio）配布用パッケージの導入と更新：導入の種類（自分だけ・この PC のすべてのユーザー）を
 # 選び、決まった場所に入れて、アプリの一覧とショートカットに登録する。通信しない。
-# 入口の .bat は、今いるフォルダを一時的なフォルダにしてから、このスクリプトを起動する（展開したフォルダを移すため）。
+# 本体は、配布用パッケージの app\app.zip にある（中身が、そのまま導入先のフォルダになる）。app\app.json の値で app.zip を
+# 確かめてから、導入先の横の .new に展開し、.new の Python で部品を確かめてから、前の導入（.old に名前を変える）と入れ替える。
+# 展開したフォルダは、移さず、消さない（何も書き込まない）。
 # このスクリプトは展開したフォルダの scripts\ にあり、展開したフォルダ（.bat のあるフォルダ）は -Source で受け取る。
 # すべてのユーザー向けでは、管理者権限でこのスクリプトを起動し直す（-Elevated）。管理者権限の段階は、UAC で入力した
 # 管理者のアカウントとして動くことがあるので、利用者ごとのこと（サンプルの様式・設定・その利用者のデスクトップ）はしない。
@@ -29,14 +31,27 @@ $PerUserDir = Join-Path $env:LOCALAPPDATA "Programs\$AppDirName"
 $AllUsersDir = Join-Path $env:ProgramFiles $AppDirName
 # "C:\x\." の形で渡される（.bat の %~dp0 は \ で終わり、"…\" と渡すと末尾の \" が引用符の文字と読まれるため）
 $Source = [IO.Path]::GetFullPath($Source).TrimEnd("\")
+# 本体の ZIP と、その値（バージョン・ZIP の名前・ファイルの数・大きさ・SHA-256。make_dist.py が書く）
+$AppZip = Join-Path $Source "app\app.zip"
+$AppJson = Join-Path $Source "app\app.json"
+# 展開に要る空きの見込み：展開した大きさに、この割合を掛ける（.pyc への変換と、ファイルの置き方で増える分）
+$SpaceMargin = 1.25
 
 # 出す文の言語。ツールと同じ順に決める：環境変数 SUMIKESHI_STUDIO_LANGUAGE、ツールの起動の画面で選んだ言語（設定の
-# ファイルの [ui] の language）、Windows の表示の言語。管理者権限の段階は、起動し直す前に決めた言語を受け取る
+# ファイル settings.json の ui/language。settings.json がなければ、前のバージョンの設定のファイル SumikeshiStudio.ini の [ui] の
+# language。settings.json があって読めなければ、前のバージョンの設定のファイルは読まない）、Windows の表示の言語。管理者権限の
+# 段階は、起動し直す前に決めた言語を受け取る
 function Get-SavedLanguage {
-    $Ini = Join-Path $env:APPDATA "SumikeshiStudio\SumikeshiStudio.ini"
+    $Dir = Join-Path $env:APPDATA "SumikeshiStudio"
+    $Json = Join-Path $Dir "settings.json"
     try {
+        if (Test-Path -LiteralPath $Json) {
+            $Value = ([IO.File]::ReadAllText($Json, [Text.Encoding]::UTF8) | ConvertFrom-Json -ErrorAction Stop).'ui/language'
+            if ($Value -is [string] -and $Value -cin @("ja", "en")) { return $Value }
+            return $null
+        }
         $Section = ""
-        foreach ($Line in Get-Content -LiteralPath $Ini -Encoding UTF8 -ErrorAction Stop) {
+        foreach ($Line in Get-Content -LiteralPath (Join-Path $Dir "SumikeshiStudio.ini") -Encoding UTF8 -ErrorAction Stop) {
             $Line = $Line.Trim()
             if ($Line -match '^\[(.*)\]$') { $Section = $Matches[1]; continue }
             if ($Section -eq "ui" -and $Line -match '^language\s*=\s*"?(ja|en)"?$') { return $Matches[1] }
@@ -80,21 +95,6 @@ function Get-InstalledFolder([string]$Path) {
         }
     }
     return $null
-}
-
-# 配布用パッケージの、展開したフォルダの直下にあるもの
-$PackageItems = @("install.bat", "uninstall.bat", "start.bat", "sumikeshi-cli.bat", "scripts", "python", "licenses", "README-ja.txt", "README-en.txt", "version.txt")
-
-# ドライブの直下（E:\ や \\server\share）か。末尾の \ を除いた「E:」は、PowerShell ではそのドライブの今の場所を指すので、
-# 移す・消す処理がドライブの中身に及ぶ
-function Test-DriveRoot([string]$Path) {
-    return $Path.EndsWith(":") -or ([IO.Path]::GetPathRoot($Path)).TrimEnd("\") -eq $Path
-}
-
-# 展開したフォルダの直下にある、配布用パッケージにないものの名前（隠しファイルも含む）。自分だけのインストールは
-# 展開したフォルダごと移すか消すので、利用者のファイルがあれば、一緒に移したり消したりしてしまう
-function Get-ForeignItems([string]$Path) {
-    return @(Get-ChildItem -LiteralPath $Path -Force -Name | Where-Object { $_ -notin $PackageItems })
 }
 
 # ネットワーク上のフォルダ（UNC パスか、割り当てたネットワークのドライブ）か
@@ -145,45 +145,144 @@ function Get-ToolUsers([string]$Folder, [switch]$AllUsers) {
     return @($Users | Sort-Object -Unique)
 }
 
-# 前に途中で止まったときに残ったフォルダ（.new・.old）を消す
+# 前に途中で止まったときに残ったフォルダ（.new・.old）を消す。導入先がなく .old があるとき（入れ替えと、前の導入を元に
+# 戻す処理の両方が失敗した後）は、.old を消さずに導入先の名前に戻す（.old が前の導入で、消すと、この導入が止まったときに
+# 使えるものがなくなる）
 function Remove-Leftovers([string]$Dir) {
+    if ((Test-Path -LiteralPath "$Dir.old") -and -not (Test-Path -LiteralPath $Dir)) {
+        Rename-Item -LiteralPath "$Dir.old" -NewName (Split-Path $Dir -Leaf)
+    }
     foreach ($Path in @("$Dir.new", "$Dir.old")) {
         if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force }
     }
 }
 
-# 展開したフォルダを導入先 Dir に入れる。前の導入は .old に名前を変えてから入れ、失敗したら戻す（前の導入を消すのは、
-# 新しいものが入った後だけ）。.old に名前を変えられなければ（使われているファイルがある）、何もせずに $false を返す。
-# Move なら移動し（同じボリュームの中の移動は名前の変更になる）、移動に失敗したらコピーに切り替える
-function Install-Files([string]$Dir, [bool]$Move) {
-    $Old = "$Dir.old"
-    $New = "$Dir.new"
-    New-Item -ItemType Directory -Force -Path (Split-Path $Dir) | Out-Null
-    if ($Move) {
-        if (Test-Path -LiteralPath $Dir) {
-            try { Rename-Item -LiteralPath $Dir -NewName (Split-Path $Old -Leaf) } catch {
-                Write-Host ((Msg "インストール先（{0}）のファイルが使われているため、中止しました。ツールやエクスプローラーなど、そのフォルダのファイルを開いているものを閉じてから、もう一度実行してください。" "Stopped because files in {0} are in use. Close the tool and anything else that has files in that folder open, and then run this again.") -f $Dir)
-                return $false
-            }
-        }
-        try {
-            Move-Item -LiteralPath $Source -Destination $Dir
-            return $true
-        } catch {
-            if (Test-Path -LiteralPath $Old) { Rename-Item -LiteralPath $Old -NewName (Split-Path $Dir -Leaf) }
-            Write-Host ((Msg "インストール先（{0}）にコピーしています…" "Copying the files to {0}…") -f $Dir)
-        }
+# app.json を読み、app.zip の大きさと SHA-256 が app.json の値と同じかを確かめる。同じなら app.json の値を返す。ないか違えば、
+# 文を出して $null を返す（ZIP の中から直接開いたとき・展開が途中で終わったとき・ファイルが壊れたとき）
+function Read-AppPackage {
+    $App = $null
+    try {
+        $App = [IO.File]::ReadAllText($AppJson) | ConvertFrom-Json
+        $File = Get-Item -LiteralPath $AppZip -ErrorAction Stop
+        $Same = ($File.Length -eq [long]$App.bytes) -and ((Get-FileHash -LiteralPath $AppZip -Algorithm SHA256).Hash -eq ([string]$App.sha256).ToUpper())
+    } catch {
+        $Same = $false
     }
-    Copy-Item -LiteralPath $Source -Destination $New -Recurse
-    if (Test-Path -LiteralPath $Dir) {
-        try { Rename-Item -LiteralPath $Dir -NewName (Split-Path $Old -Leaf) } catch {
-            Remove-Item -LiteralPath $New -Recurse -Force
-            Write-Host ((Msg "インストール先（{0}）のファイルが使われているため、中止しました。ツールやエクスプローラーなど、そのフォルダのファイルを開いているものを閉じてから、もう一度実行してください。" "Stopped because files in {0} are in use. Close the tool and anything else that has files in that folder open, and then run this again.") -f $Dir)
+    if ($Same) { return $App }
+    Write-Host (Msg "配布用パッケージの app\app.zip が見つからないか、壊れています。ZIP をもう一度すべて展開してから（直らなければ、ダウンロードし直してから）、install.bat を実行してください。" "app\app.zip of the package is missing or damaged. Extract all files from the ZIP again (if that does not help, download it again), and then run install.bat.")
+    return $null
+}
+
+# app.zip を展開した大きさ（バイト）
+function Get-UnpackedBytes {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $Archive = [IO.Compression.ZipFile]::OpenRead($AppZip)
+    try { return [long](($Archive.Entries | Measure-Object -Property Length -Sum).Sum) } finally { $Archive.Dispose() }
+}
+
+# Folder のあるドライブの空き（バイト）
+function Get-FreeBytes([string]$Folder) {
+    return (New-Object IO.DriveInfo([IO.Path]::GetPathRoot($Folder))).AvailableFreeSpace
+}
+
+# .new の同梱の Python を起動できるか（-B。.new に .pyc を書かない。.pyc の中のパスが .new のままになるため）と、ツールの部品を
+# 読み込めるか（nativecheck。止められた部品は、nativecheck が上限まで読み込み直す）を確かめる。止められたときは $false（文は、
+# ここか nativecheck が出す）。前の導入があれば（$Previous）、部品が止められて中止したときの文に、前の導入がそのままであることを
+# 入れる
+function Test-AppPython([string]$New, [bool]$Previous) {
+    $Python = Join-Path $New "python\python.exe"
+    try {
+        & $Python -I -B -c "pass"
+    } catch {
+        if (Test-Blocked $_) {
+            Write-Host ((Msg "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、同梱の Python（python\python.exe）の起動を止めました。このパソコンでは、このままではツールを使えません。{0}" "Windows Smart App Control (or your organization's application control) blocked the bundled Python (python\python.exe) from starting. The tool cannot be used on this PC as it is. {0}") -f $Tell)
             return $false
         }
+        throw
     }
-    Rename-Item -LiteralPath $New -NewName (Split-Path $Dir -Leaf)
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host ((Msg "同梱の Python（python\python.exe）が、終了の番号 {0} で終わりました。ZIP をすべて展開し直してから、もう一度実行してください。{1}" "The bundled Python (python\python.exe) ended with exit code {0}. Extract all files from the ZIP again, and then run this again. {1}") -f $LASTEXITCODE, $Tell)
+        return $false
+    }
+    Write-Host (Msg "ツールの部品を読み込めるかを確かめています…" "Checking that the components of the tool can be loaded…")
+    $CheckArguments = @("-I", "-B", "-m", "sumikeshi_studio.nativecheck")
+    if ($Previous) { $CheckArguments += "--previous" }
+    $Code = Invoke-Python $Python $CheckArguments
+    if ($Code -eq 20) { return $false }
+    if ($Code -ne 0) { Write-Host ((Msg "部品を確かめられませんでした（終了の番号 {0}）。インストールは続けます。" "Could not check the components (exit code {0}). Setup continues.") -f $Code) }
     return $true
+}
+
+# 本体（app.zip）を導入先 Dir に入れる：空きを確かめ、Dir.new に展開してファイルの数を app.json と比べ、Dir.new の Python で
+# 部品を確かめてから、前の導入を Dir.old に名前を変え、Dir.new を Dir に名前を変える。どこかで止まったときは、Dir.new を消して
+# $false を返す（Dir.old に名前を変えられなければ、使われているファイルがあるとして中止する。Dir.new を Dir に名前を変え
+# られなければ、Dir.old を Dir に戻す。次の導入の始めの Remove-Leftovers が Dir.old を消すので、残したままにしない）
+function Install-Files([string]$Dir, $App) {
+    $New = "$Dir.new"
+    $Old = "$Dir.old"
+    New-Item -ItemType Directory -Force -Path (Split-Path $Dir) | Out-Null
+    $Cannot = Msg "インストール先（{0}）に展開できなかったため、中止しました（{1}）。前のインストールは、そのままです。" "Stopped because the files could not be extracted to {0} ({1}). The previous installation is unchanged."
+    try {
+        $Need = [long]((Get-UnpackedBytes) * $SpaceMargin)
+    } catch {
+        Write-Host ($Cannot -f $New, $_.Exception.Message)
+        return $false
+    }
+    $Free = Get-FreeBytes (Split-Path $Dir)
+    if ($Free -lt $Need) {
+        Write-Host ((Msg "インストール先のドライブ（{0}）の空きが足りないため、中止しました（要る空き：約{1:N0}MB、今の空き：約{2:N0}MB）。何も変えていません。空きを作ってから、もう一度実行してください。" "Stopped because there is not enough free space on the drive of the installation folder ({0}) (needed: about {1:N0} MB, free: about {2:N0} MB). Nothing was changed. Make free space, and then run this again.") -f [IO.Path]::GetPathRoot($Dir), ($Need / 1MB), ($Free / 1MB))
+        return $false
+    }
+    Write-Host ((Msg "インストール先（{0}）に展開しています…" "Extracting the files to {0}…") -f $Dir)
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($AppZip, $New)
+        $Count = @(Get-ChildItem -LiteralPath $New -Recurse -File -Force).Count
+        if ($Count -ne [int]$App.files) {
+            Write-Host ((Msg "展開したファイルの数（{0}）が、配布用パッケージの数（{1}）と合わないため、中止しました。ZIP をもう一度すべて展開してから、実行してください。" "Stopped because the number of extracted files ({0}) does not match the package ({1}). Extract all files from the ZIP again, and then run this again.") -f $Count, $App.files)
+            $Ok = $false
+        } else {
+            $Ok = Test-AppPython $New (Test-Path -LiteralPath $Dir)
+        }
+    } catch {
+        Write-Host ($Cannot -f $New, $_.Exception.Message)
+        $Ok = $false
+    }
+    $HadOld = $false
+    if ($Ok -and (Test-Path -LiteralPath $Dir)) {
+        try { Rename-Item -LiteralPath $Dir -NewName (Split-Path $Old -Leaf); $HadOld = $true } catch {
+            Write-Host ((Msg "インストール先（{0}）のファイルが使われているため、中止しました。ツールやエクスプローラーなど、そのフォルダのファイルを開いているものを閉じてから、もう一度実行してください。" "Stopped because files in {0} are in use. Close the tool and anything else that has files in that folder open, and then run this again.") -f $Dir)
+            $Ok = $false
+        }
+    }
+    if (-not $Ok) {
+        if (Test-Path -LiteralPath $New) { Remove-Item -LiteralPath $New -Recurse -Force }
+        return $false
+    }
+    try {
+        Rename-Item -LiteralPath $New -NewName (Split-Path $Dir -Leaf)
+        return $true
+    } catch {
+        $Reason = $_.Exception.Message
+    }
+    $Restored = $true
+    if ($HadOld) {
+        try { Rename-Item -LiteralPath $Old -NewName (Split-Path $Dir -Leaf) } catch {
+            $Restored = $false
+            $Reason = $_.Exception.Message
+        }
+    }
+    # 名前を変えられなかった Dir.new は、ほかのプロセスが開いていて消せないことがある。残っても、次の導入の始めの
+    # Remove-Leftovers が消す
+    try { Remove-Item -LiteralPath $New -Recurse -Force } catch { }
+    if (-not $Restored) {
+        Write-Host ((Msg "インストール先（{0}）を新しいファイルに入れ替えられず、前のインストールも元に戻せなかったため、中止しました（{1}）。ツールを使う前に、フォルダ {2} の名前を {3} に戻すか、もう一度インストールしてください。" "Stopped because {0} could not be replaced with the new files, and the previous installation could not be restored ({1}). Before using the tool, rename the folder {2} to {3}, or install again.") -f $Dir, $Reason, $Old, (Split-Path $Dir -Leaf))
+    } elseif ($HadOld) {
+        Write-Host ((Msg "インストール先（{0}）を新しいファイルに入れ替えられなかったため、中止しました（{1}）。前のインストールは、そのままです。少し待ってから、もう一度実行してください。" "Stopped because {0} could not be replaced with the new files ({1}). The previous installation is unchanged. Wait a moment, and then run this again.") -f $Dir, $Reason)
+    } else {
+        Write-Host ((Msg "インストール先（{0}）に新しいファイルを置けなかったため、中止しました（{1}）。少し待ってから、もう一度実行してください。" "Stopped because the new files could not be placed in {0} ({1}). Wait a moment, and then run this again.") -f $Dir, $Reason)
+    }
+    return $false
 }
 
 # 初回の起動を速くするため、ライブラリとツール本体のコードを中間の形（.pyc）に変換しておく（導入先で行う）。
@@ -257,6 +356,34 @@ function Show-Running([string[]]$Users) {
     Write-Host ((Msg "墨消しスタジオが動いているため、中止しました（起動している人：{0}）。ツールを閉じてから、もう一度実行してください。ほかの人がサインインしたまま起動しているときは、閉じてもらうか、サインアウトしてもらってください。" "Stopped because Sumikeshi Studio is running (started by: {0}). Close the tool, and then run this again. If another person left it running while signed in, ask them to close it or sign out.") -f ($Users -join ", "))
 }
 
+# 同じ導入先への導入を、同時に1つだけ動かす：導入先ごとの名前付きの mutex を取る。ほかの導入が持っていれば、何も変えずに
+# 中止する文を出して $null を返す（後から始めた導入が、前の導入が部品の確認に使っている .new を消さないように）。導入の
+# プロセスが途中で終わったときは、Windows が mutex を放すので、次の導入は止まらない（放されずに残った mutex を取ると
+# AbandonedMutexException になるが、取れている）。名前は Global\ に置く（すべてのユーザー向けは、ほかの利用者が別の
+# セッションで同時に始めることがあるため）
+function Enter-InstallLock([string]$Dir) {
+    $Bytes = [Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($Dir).TrimEnd("\").ToLowerInvariant())
+    $Sha = [Security.Cryptography.SHA256]::Create()
+    try { $Hash = -join ($Sha.ComputeHash($Bytes)[0..15] | ForEach-Object { $_.ToString("x2") }) } finally { $Sha.Dispose() }
+    $Mutex = $null
+    try {
+        $Mutex = New-Object System.Threading.Mutex($false, "Global\SumikeshiStudio-Install-$Hash")
+        if ($Mutex.WaitOne(0)) { return $Mutex }
+    } catch [System.Threading.AbandonedMutexException] {
+        return $Mutex
+    } catch [UnauthorizedAccessException] {
+        # ほかの利用者の導入が作った mutex を開けない（その導入が動いている）
+    }
+    if ($Mutex) { $Mutex.Dispose() }
+    Write-Host (Msg "同じインストール先へのインストールが実行中のため、中止しました。実行中のインストールが終わってから、もう一度実行してください。" "Stopped because another setup to the same installation folder is running. Run this again after that setup finishes.")
+    return $null
+}
+
+function Exit-InstallLock($Mutex) {
+    try { $Mutex.ReleaseMutex() } catch { }
+    $Mutex.Dispose()
+}
+
 function Remove-Old([string]$Dir) {
     try { if (Test-Path -LiteralPath "$Dir.old") { Remove-Item -LiteralPath "$Dir.old" -Recurse -Force } } catch {
         Write-Host ((Msg "前のインストールのフォルダ（{0}）を削除できませんでした。手で削除してください。" "Could not delete the folder of the previous installation ({0}). Delete it manually.") -f "$Dir.old")
@@ -264,53 +391,52 @@ function Remove-Old([string]$Dir) {
 }
 
 # ---------------------------------------------------------------- 自分だけ（管理者権限なし）
-function Install-PerUser([string]$Version) {
+function Install-PerUser($App) {
     $Dir = $PerUserDir
-    Remove-Leftovers $Dir
-    $Users = Get-ToolUsers $Dir
-    if ($Users.Count -gt 0) { Show-Running $Users; return }
-    Show-Update (Get-InstalledVersion "HKCU") $Version
-    # 同じドライブなら移動、別のドライブ（UNC パスを含む）ならコピーして元を消す
-    $Move = (-not $Source.StartsWith("\\")) -and ([IO.Path]::GetPathRoot($Source) -eq [IO.Path]::GetPathRoot($Dir))
-    if ($Move) { Write-Host ((Msg "インストール先（{0}）に移しています…" "Moving the files to {0}…") -f $Dir) } else { Write-Host ((Msg "インストール先（{0}）にコピーしています…" "Copying the files to {0}…") -f $Dir) }
-    if (-not (Install-Files $Dir $Move)) { return }
-    Invoke-Compile $Dir
-    Register-App "HKCU" $Dir (WinMsg "墨消しスタジオ" "Sumikeshi Studio") $Version
-    $Previous = New-Shortcuts $Dir ([Environment]::GetFolderPath("Desktop")) ([Environment]::GetFolderPath("Programs"))
-    # 様式のフォルダに様式がなければ、サンプルの様式（名前と年分を示す）を入れるかを、この画面で尋ねる（-Samples を
-    # 渡したときは尋ねずにその答えにする）
-    $FormArguments = @("-I", "-m", "sumikeshi_studio.forminstall", "--years")
-    if ($Samples) { $FormArguments += @("--samples", $Samples.ToLower()) }
-    $Code = Invoke-Python (Join-Path $Dir "python\python.exe") $FormArguments
-    if ($Code -ne 0) { Write-Host ((Msg "サンプルの様式を入れる処理が、終了の番号 {0} で終わりました。インストールは続けます。" "The step that adds the sample forms ended with exit code {0}. Setup continues.") -f $Code) }
-    Remove-Old $Dir
-    if (Test-Path -LiteralPath $Source) {
-        try { Remove-Item -LiteralPath $Source -Recurse -Force } catch {
-            Write-Host ((Msg "展開したフォルダ（{0}）を削除できませんでした。手で削除してください。" "Could not delete the extracted folder ({0}). Delete it manually.") -f $Source)
-        }
-    }
-    Write-Host ((Msg "インストールしました（{0}）。スタートメニューとデスクトップの「{1}」から起動できます。" "Installed in {0}. Start the tool from `"{1}`" on the Start menu or the desktop.") -f $Dir, $AppName)
-    # 前の形で使っていたフォルダに新しい ZIP を展開し直して実行したときは、そのフォルダがいま移した（か消した）展開した
-    # フォルダなので、もうないフォルダを示さない
-    if ($Previous -and (Test-Path -LiteralPath $Previous)) { Write-Host ((Msg "前のデスクトップのショートカットは、{0} を指していました。そのフォルダはもう使わないので、削除してかまいません。" "The previous desktop shortcut pointed to {0}. That folder is no longer used, and you can delete it.") -f $Previous) }
-    $script:ExitCode = 0
+    $Lock = Enter-InstallLock $Dir
+    if (-not $Lock) { return }
+    try {
+        Remove-Leftovers $Dir
+        $Users = Get-ToolUsers $Dir
+        if ($Users.Count -gt 0) { Show-Running $Users; return }
+        Show-Update (Get-InstalledVersion "HKCU") $App.version
+        if (-not (Install-Files $Dir $App)) { return }
+        Invoke-Compile $Dir
+        Register-App "HKCU" $Dir (WinMsg "墨消しスタジオ" "Sumikeshi Studio") $App.version
+        $Previous = New-Shortcuts $Dir ([Environment]::GetFolderPath("Desktop")) ([Environment]::GetFolderPath("Programs"))
+        # 様式のフォルダに様式がなければ、サンプルの様式（名前と年分を示す）を入れるかを、この画面で尋ねる（-Samples を
+        # 渡したときは尋ねずにその答えにする）
+        $FormArguments = @("-I", "-m", "sumikeshi_studio.forminstall", "--years")
+        if ($Samples) { $FormArguments += @("--samples", $Samples.ToLower()) }
+        $Code = Invoke-Python (Join-Path $Dir "python\python.exe") $FormArguments
+        if ($Code -ne 0) { Write-Host ((Msg "サンプルの様式を入れる処理が、終了の番号 {0} で終わりました。インストールは続けます。" "The step that adds the sample forms ended with exit code {0}. Setup continues.") -f $Code) }
+        Remove-Old $Dir
+        Write-Host ((Msg "インストールしました（{0}）。スタートメニューとデスクトップの「{1}」から起動できます。展開したフォルダ（{2}）は、削除してかまいません。" "Installed in {0}. Start the tool from `"{1}`" on the Start menu or the desktop. You can delete the extracted folder ({2}).") -f $Dir, $AppName, $Source)
+        # 前の形で使っていたフォルダに新しい ZIP を展開し直して実行したときは、そのフォルダが展開したフォルダなので、上の文と
+        # 重ねて示さない
+        if ($Previous -and (Test-Path -LiteralPath $Previous) -and -not (Test-SamePath $Previous $Source)) { Write-Host ((Msg "前のデスクトップのショートカットは、{0} を指していました。そのフォルダはもう使わないので、削除してかまいません。" "The previous desktop shortcut pointed to {0}. That folder is no longer used, and you can delete it.") -f $Previous) }
+        $script:ExitCode = 0
+    } finally { Exit-InstallLock $Lock }
 }
 
 # ---------------------------------------------------------------- すべてのユーザー（管理者権限の段階）
-function Install-AllUsers([string]$Version) {
+function Install-AllUsers($App) {
     $Dir = $AllUsersDir
-    Remove-Leftovers $Dir
-    $Users = Get-ToolUsers $Dir -AllUsers
-    if ($Users.Count -gt 0) { Show-Running $Users; return }
-    Show-Update (Get-InstalledVersion "HKLM") $Version
-    # 移動せずにコピーする（新しく書いたファイルは、Program Files の権限を引き継ぐため）
-    Write-Host ((Msg "インストール先（{0}）にコピーしています…" "Copying the files to {0}…") -f $Dir)
-    if (-not (Install-Files $Dir $false)) { return }
-    Invoke-Compile $Dir
-    Register-App "HKLM" $Dir (WinMsg "墨消しスタジオ（すべてのユーザー）" "Sumikeshi Studio (all users)") $Version
-    New-Shortcuts $Dir ([Environment]::GetFolderPath("CommonDesktopDirectory")) ([Environment]::GetFolderPath("CommonPrograms")) | Out-Null
-    Remove-Old $Dir
-    $script:ExitCode = 0
+    $Lock = Enter-InstallLock $Dir
+    if (-not $Lock) { return }
+    try {
+        Remove-Leftovers $Dir
+        $Users = Get-ToolUsers $Dir -AllUsers
+        if ($Users.Count -gt 0) { Show-Running $Users; return }
+        Show-Update (Get-InstalledVersion "HKLM") $App.version
+        # 新しく書いたファイルは、Program Files の権限を引き継ぐ
+        if (-not (Install-Files $Dir $App)) { return }
+        Invoke-Compile $Dir
+        Register-App "HKLM" $Dir (WinMsg "墨消しスタジオ（すべてのユーザー）" "Sumikeshi Studio (all users)") $App.version
+        New-Shortcuts $Dir ([Environment]::GetFolderPath("CommonDesktopDirectory")) ([Environment]::GetFolderPath("CommonPrograms")) | Out-Null
+        Remove-Old $Dir
+        $script:ExitCode = 0
+    } finally { Exit-InstallLock $Lock }
 }
 
 # 同梱の Python を、同じコンソールで、出力を取り込まずに動かし、終了の番号を返す（問いを出す処理は、出力を取り込むと
@@ -349,49 +475,15 @@ function Invoke-Main {
     if (-not (Test-Choice "Samples" $Samples @("y", "n"))) { return }
     if (-not (Test-Choice "Language" $Language @("ja", "en"))) { return }
     if (-not (Test-Choice "WindowsLanguage" $WindowsLanguage @("ja", "en"))) { return }
-    # 導入したフォルダの中から実行すると、移すものと入れる先が重なり、入れたばかりのフォルダを消すおそれがある
+    # 導入したフォルダ（とその .old・.new）の中から実行すると、入れ替えで、動いているこのスクリプトのフォルダを .old に入れて
+    # 消してしまう
     if (Get-InstalledFolder $Source) {
         Write-Host ((Msg "インストールしたフォルダ（{0}）の中からは、インストールできません。配布用パッケージの ZIP を展開したフォルダの install.bat を実行してください。" "Setup cannot be run from the installed folder ({0}). Run install.bat in the folder where you extracted the ZIP of the package.") -f $Source)
         return
     }
-    if (Test-DriveRoot $Source) {
-        Write-Host (Msg "ZIP を新しいフォルダに展開し直して、その中の install.bat を実行してください（ドライブの直下からはインストールできません）。" "Extract the ZIP again into a new folder and run install.bat in it (setup cannot be run from the root of a drive).")
-        return
-    }
-    $Foreign = Get-ForeignItems $Source
-    if ($Foreign.Count -gt 0) {
-        $Names = ($Foreign | Select-Object -First 3) -join ", "
-        if ($Foreign.Count -gt 3) { $Names += ", …" }
-        Write-Host ((Msg "ZIP を新しいフォルダに展開し直して、その中の install.bat を実行してください（展開したフォルダに、配布用パッケージにないもの（{0}）があります）。" "Extract the ZIP again into a new folder and run install.bat in it (the extracted folder contains items that are not part of the package: {0}).") -f $Names)
-        return
-    }
-    $Python = Join-Path $Source "python\python.exe"
-    if (-not (Test-Path -LiteralPath (Join-Path $Source "python\pythonw.exe"))) {
-        Write-Host (Msg "python\pythonw.exe が見つかりません。ZIP をすべて展開してから実行してください" "python\pythonw.exe was not found. Extract all files from the ZIP, and then run this again.")
-        return
-    }
-    # 同梱の Python を起動できるかを確かめる。展開した場所に .pyc を書かない（-B。.pyc の中の元のファイルのパスが、
-    # 移す前の場所のままになるため）
-    try {
-        & $Python -I -B -c "pass"
-    } catch {
-        if (Test-Blocked $_) {
-            Write-Host ((Msg "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、同梱の Python（python\python.exe）の起動を止めました。このパソコンでは、このままではツールを使えません。{0}" "Windows Smart App Control (or your organization's application control) blocked the bundled Python (python\python.exe) from starting. The tool cannot be used on this PC as it is. {0}") -f $Tell)
-            return
-        }
-        throw
-    }
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host ((Msg "同梱の Python（python\python.exe）が、終了の番号 {0} で終わりました。ZIP をすべて展開し直してから、もう一度実行してください。{1}" "The bundled Python (python\python.exe) ended with exit code {0}. Extract all files from the ZIP again, and then run this again. {1}") -f $LASTEXITCODE, $Tell)
-        return
-    }
-    $Version = (& $Python -I -B -c "from sumikeshi_studio import __version__; print(__version__)").Trim()
-    if ($Elevated) { Install-AllUsers $Version; return }
-
-    Write-Host (Msg "ツールの部品を読み込めるかを確かめています…" "Checking that the components of the tool can be loaded…")
-    $Code = Invoke-Python $Python @("-I", "-B", "-m", "sumikeshi_studio.nativecheck")
-    if ($Code -eq 20) { return }
-    if ($Code -ne 0 -and $Code -ne 10) { Write-Host ((Msg "部品を確かめられませんでした（終了の番号 {0}）。インストールは続けます。" "Could not check the components (exit code {0}). Setup continues.") -f $Code) }
+    $App = Read-AppPackage
+    if (-not $App) { return }
+    if ($Elevated) { Install-AllUsers $App; return }
 
     $Choice = Get-KindAnswer
     while ($Choice -notin @("1", "2")) {
@@ -410,14 +502,14 @@ function Invoke-Main {
             Write-Host ((Msg "この PC には、すべてのユーザー向けの墨消しスタジオがあります（{0}）。自分だけのインストールはしません。すべてのユーザー向けのものを使ってください。" "Sumikeshi Studio for all users is already installed on this PC ({0}). Just-for-me installation is not done. Use the installation for all users.") -f $AllUsersDir)
             return
         }
-        Install-PerUser $Version
+        Install-PerUser $App
         return
     }
     if ((Test-Path "HKCU:\$UninstallKey") -or (Test-Path -LiteralPath $PerUserDir)) {
         Write-Host ((Msg "このアカウントには、自分だけの墨消しスタジオがあります（{0}）。すべてのユーザー向けにインストールする前に、「インストールされているアプリ」から、自分だけのものをアンインストールしてください。" "Sumikeshi Studio is installed just for this account ({0}). Before installing for all users, uninstall it from `"Installed apps`".") -f $PerUserDir)
         return
     }
-    if (Test-Elevated) { Install-AllUsers $Version } else {
+    if (Test-Elevated) { Install-AllUsers $App } else {
         # 割り当てたネットワークのドライブはログオン セッションごとにあり、管理者権限のプロセス（UAC で入力した別の
         # アカウントや、別のログオン セッション）からは見えないことがある
         if (Test-NetworkPath $Source) {

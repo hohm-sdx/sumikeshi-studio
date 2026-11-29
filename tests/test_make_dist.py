@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from sumikeshi_studio import APP_NAME, __version__, nativecheck, version
+from sumikeshi_studio import __version__, nativecheck, texts, version
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
@@ -886,11 +886,16 @@ def test_vc_runtime_versions(tmp_path):
 
 def test_names_of_bundle():
     """配布用パッケージの名前：ZIP は sumikeshi-studio-<バージョン>-<日付>-win64.zip、中の先頭のフォルダは sumikeshi-studio、
-    中のファイルとフォルダの名前は英語。windows/ の配置のまま入れるので、一番上にはダブルクリックする .bat と README だけを
-    置き、PowerShell のスクリプトは scripts/ に置く"""
+    本体の ZIP は app/app.zip、その値は app/app.json。中のファイルとフォルダの名前は英語。windows/ の配置のまま入れるので、
+    一番上にはダブルクリックする .bat と README だけを置き、PowerShell のスクリプトは scripts/ に置く"""
     assert (make_dist.NAME, make_dist.FOLDER) == (
         "sumikeshi-studio",
         "sumikeshi-studio",
+    )
+    assert (make_dist.APP_DIR, make_dist.APP_ZIP, make_dist.APP_JSON) == (
+        "app",
+        "app.zip",
+        "app.json",
     )
     assert (make_dist.LICENSE_DIR, version.VERSION_FILE) == ("licenses", "version.txt")
     assert make_dist.README_FILES == ("README-ja.txt", "README-en.txt")
@@ -907,33 +912,134 @@ def test_names_of_bundle():
         "sumikeshi-cli.bat",
         "uninstall.bat",
     ]
-    # install.ps1 は、展開したフォルダの直下に、これらのほかのものがあれば止める
-    install = (windows / "scripts" / "install.ps1").read_text("utf-8-sig")
-    (items,) = re.findall(r"^\$PackageItems = @\((.*)\)\r?$", install, re.MULTILINE)
-    top = {p.name for p in windows.iterdir()}
-    assert set(re.findall(r'"([^"]+)"', items)) == top | {
-        "python",
-        make_dist.LICENSE_DIR,
-        version.VERSION_FILE,
+
+
+def test_windows_files_are_placed_in_outer_or_app(tmp_path):
+    """windows/ のファイルは、表（WINDOWS_PLACES）のとおり、外（ツールの利用者が展開して install.bat を動かすもの）と本体
+    （導入先のフォルダになる app.zip）に入れる：導入のスクリプトは外だけ、アンインストールと起動の .bat は本体だけ、README は
+    両方。表に書いていないファイルが windows/ にあるか、表のファイルが windows/ になければ、作らずに止める"""
+    windows = make_dist.ROOT / "windows"
+    files = {
+        p.relative_to(windows).as_posix() for p in windows.rglob("*") if p.is_file()
     }
+    places = make_dist.WINDOWS_PLACES
+    assert set(places) == files
+    outer, app = make_dist.OUTER, make_dist.APP
+    assert {f for f, where in places.items() if where == (outer,)} == {
+        "install.bat",
+        "scripts/install.ps1",
+    }
+    assert {f for f, where in places.items() if where == (app,)} == {
+        "uninstall.bat",
+        "scripts/uninstall.ps1",
+        "start.bat",
+        "sumikeshi-cli.bat",
+    }
+    assert {f for f, where in places.items() if set(where) == {outer, app}} == set(
+        make_dist.README_FILES
+    )
+    make_dist.place_windows_files(windows, tmp_path / "app", tmp_path / "outer")
+    got = {
+        place: sorted(
+            p.relative_to(tmp_path / place).as_posix()
+            for p in (tmp_path / place).rglob("*")
+            if p.is_file()
+        )
+        for place in ("outer", "app")
+    }
+    assert got == {
+        "outer": sorted(f for f, where in places.items() if outer in where),
+        "app": sorted(f for f, where in places.items() if app in where),
+    }
+    assert (tmp_path / "outer" / "scripts" / "install.ps1").read_bytes() == (
+        windows / "scripts" / "install.ps1"
+    ).read_bytes()
+    extra = tmp_path / "windows"
+    shutil.copytree(windows, extra)
+    (extra / "extra.bat").write_text("@echo off")
+    with pytest.raises(SystemExit, match="extra.bat"):
+        make_dist.place_windows_files(extra, tmp_path / "a2", tmp_path / "o2")
 
 
-def test_readmes_get_measured_path_lengths():
-    """配布用パッケージを作るときに測った ZIP の中の最長のパスと、展開先のフォルダの名前の上限（260 から最長のパスと3文字を引いた
-    値）を、README の日本語版・英語版の文に書き込む。文がちょうど1つないときは止める（古い数のまま配布用パッケージを作らない
-    ため）。今の README の数は見込みの値（136文字。先頭のフォルダの名前が5文字短い配布用パッケージで測った最長のパス（pypdfium2
-    のライセンスの文）の131文字に、5文字を足したもの）"""
-    dist = make_dist.ROOT / "windows"
-    for name in make_dist.README_FILES:
-        text = (dist / name).read_text("utf-8-sig")
-        assert make_dist.set_path_lengths(text, 136) == text  # 今の数は見込みの値
-        filled = make_dist.set_path_lengths(text, 140)
-        assert ("140" in filled and "117" in filled) and filled != text
-    assert (
-        make_dist.folder_limit(131) == 126
-    )  # 前の README の数（131文字・126文字）と同じ決め方
-    with pytest.raises(SystemExit, match="1つではありません（0個）"):
-        make_dist.set_path_lengths("最長のパスの文のない README", 136)
+@pytest.mark.parametrize(
+    ("name", "unsafe"),
+    [
+        ("python/python.exe", False),
+        ("licenses/qt/a..b.txt", False),
+        ("empty/", False),
+        ("../outside.txt", True),
+        ("a/../../b.txt", True),
+        ("/abs.txt", True),
+        ("C:/x.txt", True),
+        ("c:x.txt", True),
+        ("a\\..\\b.txt", True),
+        ("../", True),
+    ],
+)
+def test_unsafe_names_in_app_zip(name, unsafe):
+    """本体の ZIP の中の名前のうち、展開先の外を指しうるもの（.. の段・絶対パス・ドライブの指定・\\ の区切り）を見つける"""
+    assert (make_dist.unsafe_names([name]) == [name]) is unsafe
+
+
+def test_write_app_zip_holds_install_folder_and_values(tmp_path):
+    """本体の ZIP の中のパスは、導入先のフォルダ（本体）からの相対パスで、先頭のフォルダを付けない。中身のないフォルダは、
+    フォルダの項目として入れる。app.json に書く値（バージョン・ZIP の名前・ファイルの数・大きさ・SHA-256）は、作った ZIP の
+    ものと同じで、文は ASCII だけ。展開先の外を指しうる名前のファイルがあれば、作らずに止める"""
+    src = tmp_path / "bundle"
+    (src / "python" / "Lib").mkdir(parents=True)
+    (src / "python" / "python.exe").write_bytes(b"MZ")
+    (src / "scripts").mkdir()
+    (src / "scripts" / "uninstall.ps1").write_text("x")
+    (src / "version.txt").write_text("v")
+    (src / "empty").mkdir()
+    dest = tmp_path / "out" / "app" / "app.zip"
+    values = make_dist.write_app_zip(src, dest)
+    with zipfile.ZipFile(dest) as z:
+        names = sorted(z.namelist())
+    assert names == [
+        "empty/",
+        "python/Lib/",
+        "python/python.exe",
+        "scripts/uninstall.ps1",
+        "version.txt",
+    ]
+    assert values == {
+        "files": 3,
+        "bytes": dest.stat().st_size,
+        "sha256": hashlib.sha256(dest.read_bytes()).hexdigest(),
+    }
+    text = make_dist.app_manifest(values)
+    assert text.isascii() and json.loads(text) == {
+        "version": __version__,
+        "zip": "app.zip",
+        **values,
+    }
+    (src / "a\\b.txt").write_text(
+        "x"
+    )  # Windows では区切りとして読まれる名前（Linux ではファイルの名前に使える）
+    with pytest.raises(SystemExit, match="展開先の外を指しうる名前"):
+        make_dist.write_app_zip(src, tmp_path / "bad.zip")
+
+
+def test_write_package_zip_stores_app_zip_without_compressing(tmp_path):
+    """外の配布用パッケージの ZIP には、先頭のフォルダ（sumikeshi-studio）とその下のフォルダの項目も入れる。本体の ZIP は
+    圧縮済みなので圧縮せずに入れ、ほかのファイルは圧縮して入れる"""
+    top = tmp_path / make_dist.FOLDER
+    (top / "app").mkdir(parents=True)
+    (top / "app" / "app.zip").write_bytes(b"PK" + bytes(100))
+    (top / "app" / "app.json").write_text("{}")
+    (top / "install.bat").write_text("@echo off\r\n" * 20)
+    dest = tmp_path / "pkg.zip"
+    make_dist.write_package_zip(top, dest)
+    with zipfile.ZipFile(dest) as z:
+        infos = {i.filename: i.compress_type for i in z.infolist()}
+    assert infos == {
+        "sumikeshi-studio/": zipfile.ZIP_STORED,
+        "sumikeshi-studio/app/": zipfile.ZIP_STORED,
+        "sumikeshi-studio/app/app.json": zipfile.ZIP_DEFLATED,
+        "sumikeshi-studio/app/app.zip": zipfile.ZIP_STORED,
+        "sumikeshi-studio/install.bat": zipfile.ZIP_DEFLATED,
+    }
 
 
 def test_version_is_the_same_everywhere():
@@ -1307,8 +1413,8 @@ def test_readmes_point_to_public_source():
     場所として、公開のリポジトリと、version.txt の Source の行（公開のリポジトリの同じバージョンのタグ）を示す"""
     dist = make_dist.ROOT / "windows"
     titles = {
-        "README-ja.txt": f"{APP_NAME}（Sumikeshi Studio）配布用パッケージ",
-        "README-en.txt": f"Sumikeshi Studio ({APP_NAME}) distribution package",
+        "README-ja.txt": f"{texts.Common.APP_NAME.ja}（Sumikeshi Studio）配布用パッケージ",
+        "README-en.txt": f"Sumikeshi Studio ({texts.Common.APP_NAME.ja}) distribution package",
     }
     for name in make_dist.README_FILES:
         text = (dist / name).read_text("utf-8-sig")

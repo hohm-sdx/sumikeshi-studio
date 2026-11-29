@@ -21,7 +21,8 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .i18n import tr
+from .message import TextError
+from .texts import Common
 
 if TYPE_CHECKING:
     import numpy as np
@@ -102,11 +103,10 @@ MODELS = {
     "Cls": "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
     "Rec": "PP-OCRv6_rec_small.onnx",
 }
-MISSING_MODEL = "OCR のモデルのファイルがありません（{path}）。ツールをインストールし直してください。"
 
 
-class ModelError(Exception):
-    """OCR のモデルのファイルがない"""
+class ModelError(TextError):
+    """OCR のモデルのファイルがない（利用者に示す文を持つ）"""
 
 
 def model_params(folder: Path | None = None) -> dict[str, str]:
@@ -119,7 +119,7 @@ def model_params(folder: Path | None = None) -> dict[str, str]:
     for part, name in MODELS.items():
         path = folder / name
         if not path.is_file():
-            raise ModelError(tr(MISSING_MODEL, path=path))
+            raise ModelError(Common.OCR_MODEL_MISSING(path=path))
         params[f"{part}.model_path"] = str(path)
     return params
 

@@ -10,6 +10,7 @@
 """
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import cv2
 import numpy as np
@@ -159,7 +160,7 @@ def fit(
     )
 
 
-def _candidates(
+def _candidates(  # noqa: C901  横と縦の帯の切り出しと、候補を線とみなす6つの条件を順に当てる
     gray: np.ndarray,
     rect: tuple[float, float, float, float],
     side: str,
@@ -383,58 +384,96 @@ def crossings(
     )
     hits = []
     for side in SIDES:
-        line = frame.side(side)
-        if line is None:
-            continue
-        horiz = side in ("top", "bottom")
-        # 直交する線が見つからない角は、線を探した範囲の分も除く（線の位置が分からないため）
-        if horiz:
-            skip = (
-                CORNER + (0 if frame.left else DEPTH_V),
-                CORNER + (0 if frame.right else DEPTH_V),
-            )
-            a0, a1 = round(left - x0) + skip[0], round(right - x0) - skip[1]
-            base, span = y0, right - left
-            v, p = ink[:, a0:a1], printed[:, a0:a1]
-        else:
-            skip = (
-                CORNER + (0 if frame.top else DEPTH_H),
-                CORNER + (0 if frame.bottom else DEPTH_H),
-            )
-            a0, a1 = round(top - y0) + skip[0], round(bottom - y0) - skip[1]
-            base, span = x0, bottom - top
-            v, p = ink[a0:a1, :].T, printed[a0:a1, :].T
-        if v.size == 0:  # 辺の調べる所がない（小さな欄・画像の端）
-            continue
-        # 行が欄の内 → 外の順になるようにそろえる
-        lo, hi = round(line[0]) - base, round(line[1]) - base
-        if side in ("top", "left"):
-            v, p = v[::-1], p[::-1]
-            n = v.shape[0]
-            lo, hi = n - lo, n - hi
-        lo, hi = _widen(v.mean(axis=1), lo, hi)
-        out = v[hi : hi + BAND].copy()
-        out[out.mean(axis=1) >= 0.5] = False  # 線に平行な長い線
-        ins = v[max(lo - INSIDE, 0) : lo][::-1].copy()
-        ins[ins.mean(axis=1) >= 0.5] = False
-        outside = _parts(out, CROSS_MIN, p[hi : hi + BAND])
-        inside = _parts(ins, 3)
-        ticks_in = _ticks(inside, span, skip[0]) if horiz else set()
-        ticks_out = _ticks(outside, span, skip[0]) if horiz else set()
-        inward = np.zeros(v.shape[1], bool)
-        for i, part in enumerate(inside):
-            if i not in ticks_in:
-                inward[part["deep"]] = True  # 線から内へ続く画がある列
-        for j, part in enumerate(outside):
-            if part["reach"] >= BAND - 1 or j in ticks_out:
-                continue
-            near = np.zeros_like(inward)
-            for c in part["cols"]:
-                near[max(c - 1, 0) : c + 2] = True
-            if (near & inward).any():
-                hits.append(side)
-                break
+        band = _side_band(
+            ink, printed, frame, side, (left, right, top, bottom), (x0, y0)
+        )
+        if band is not None and _crossed(band, side in ("top", "bottom")):
+            hits.append(side)
     return tuple(hits)
+
+
+class _Band(NamedTuple):
+    """1つの辺の、越えた記入を調べる帯。行は、欄の内 → 外の順にそろえてある"""
+
+    v: np.ndarray  # 墨（行 × 辺に沿った列）
+    p: np.ndarray  # 見本の印刷（v と同じ形）
+    lo: int  # 線の内側の縁の行
+    hi: int  # 線の外側の縁の行
+    span: float  # 辺の長さ
+    start: int  # 辺の初めから除いた画素（直交する線と角）
+
+
+def _side_band(
+    ink: np.ndarray,
+    printed: np.ndarray,
+    frame: Frame,
+    side: str,
+    edges: tuple[float, float, float, float],
+    origin: tuple[int, int],
+) -> _Band | None:
+    """辺 side の、越えた記入を調べる帯を切り出し、行を欄の内 → 外の順にそろえる。ink・printed は、origin（左上の
+    x, y）から切り出した墨と見本の印刷。edges は、枠の線の内側の縁（左・右・上・下）。線が見つからない辺と、調べる所の
+    ない辺は None"""
+    line = frame.side(side)
+    if line is None:
+        return None
+    left, right, top, bottom = edges
+    x0, y0 = origin
+    horiz = side in ("top", "bottom")
+    # 直交する線が見つからない角は、線を探した範囲の分も除く（線の位置が分からないため）
+    if horiz:
+        skip = (
+            CORNER + (0 if frame.left else DEPTH_V),
+            CORNER + (0 if frame.right else DEPTH_V),
+        )
+        a0, a1 = round(left - x0) + skip[0], round(right - x0) - skip[1]
+        base, span = y0, right - left
+        v, p = ink[:, a0:a1], printed[:, a0:a1]
+    else:
+        skip = (
+            CORNER + (0 if frame.top else DEPTH_H),
+            CORNER + (0 if frame.bottom else DEPTH_H),
+        )
+        a0, a1 = round(top - y0) + skip[0], round(bottom - y0) - skip[1]
+        base, span = x0, bottom - top
+        v, p = ink[a0:a1, :].T, printed[a0:a1, :].T
+    if v.size == 0:  # 辺の調べる所がない（小さな欄・画像の端）
+        return None
+    # 行が欄の内 → 外の順になるようにそろえる
+    lo, hi = round(line[0]) - base, round(line[1]) - base
+    if side in ("top", "left"):
+        v, p = v[::-1], p[::-1]
+        n = v.shape[0]
+        lo, hi = n - lo, n - hi
+    lo, hi = _widen(v.mean(axis=1), lo, hi)
+    return _Band(v, p, lo, hi, span, skip[0])
+
+
+def _crossed(band: _Band, horiz: bool) -> bool:
+    """帯の中に、線の外の記入（線の外側の縁から CROSS_MIN 画素以上続く）と、同じ列で線から内へ続く画があるか。
+    horiz（横の辺）なら、ます目の区切りの線を除く"""
+    v, p, lo, hi = band.v, band.p, band.lo, band.hi
+    out = v[hi : hi + BAND].copy()
+    out[out.mean(axis=1) >= 0.5] = False  # 線に平行な長い線
+    ins = v[max(lo - INSIDE, 0) : lo][::-1].copy()
+    ins[ins.mean(axis=1) >= 0.5] = False
+    outside = _parts(out, CROSS_MIN, p[hi : hi + BAND])
+    inside = _parts(ins, 3)
+    ticks_in = _ticks(inside, band.span, band.start) if horiz else set()
+    ticks_out = _ticks(outside, band.span, band.start) if horiz else set()
+    inward = np.zeros(v.shape[1], bool)
+    for i, part in enumerate(inside):
+        if i not in ticks_in:
+            inward[part["deep"]] = True  # 線から内へ続く画がある列
+    for j, part in enumerate(outside):
+        if part["reach"] >= BAND - 1 or j in ticks_out:
+            continue
+        near = np.zeros_like(inward)
+        for c in part["cols"]:
+            near[max(c - 1, 0) : c + 2] = True
+        if (near & inward).any():
+            return True
+    return False
 
 
 def _ink(crop: np.ndarray) -> np.ndarray:

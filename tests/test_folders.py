@@ -9,6 +9,8 @@ import os
 import stat
 from pathlib import Path, PurePath, PureWindowsPath
 
+from conftest import shown as text_of
+
 from sumikeshi_studio import filetypes, folders, i18n
 
 
@@ -33,12 +35,12 @@ def test_file_filter_matches_supported_suffixes(tmp_path):
     """ファイルを選ぶダイアログの形式の文字列は、開ける形式の一覧から作り、フォルダから集めるファイルの形式と同じ。
     拡張子の大文字・小文字は問わない"""
     assert (
-        filetypes.file_filter()
+        text_of(filetypes.file_filter())
         == "PDF・画像 (*.pdf *.jpg *.jpeg *.png *.tif *.tiff *.bmp)"
     )
     i18n.set_language(i18n.EN)  # 形式の名前は画面の言語の文
     assert (
-        filetypes.file_filter()
+        text_of(filetypes.file_filter())
         == "PDF and image files (*.pdf *.jpg *.jpeg *.png *.tif *.tiff *.bmp)"
     )
     i18n.set_language(i18n.JA)
@@ -70,7 +72,7 @@ def test_folder_is_expanded_to_files_directly_under_it(tmp_path):
     got = folders.collect([folder, other, folder / "2.pdf"])
     assert [f.label for f in got.files] == ["1.JPG", "2.pdf", "10.pdf", "other.pdf"]
     assert got.skipped == ["1_redacted.pdf", "1_redacted_2.pdf"]
-    assert got.errors == []
+    assert text_of(got.errors) == []
 
 
 def test_selected_files_are_kept(tmp_path):
@@ -224,12 +226,12 @@ def test_unreadable_folders_are_skipped_with_reason(tmp_path, monkeypatch):
     monkeypatch.setattr(folders.os, "scandir", scandir)
     got = folders.collect([tmp_path / "in", tmp_path / "locked"], depth=None)
     assert rel(tmp_path, got) == ["in/1.pdf", "in/A/2.pdf"]
-    assert got.errors == [
+    assert text_of(got.errors) == [
         f"フォルダを読めません（PermissionError）: {shown('in', 'A', 'locked')}",
         "フォルダを読めません（PermissionError）: locked",
     ]
     got = folders.collect([tmp_path / "in"], depth=None)
-    assert got.errors == [
+    assert text_of(got.errors) == [
         f"フォルダを読めません（PermissionError）: {shown('A', 'locked')}"
     ]
 

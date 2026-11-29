@@ -7,11 +7,16 @@ src/sumikeshi_studio の .py を AST で読み（モジュールは読み込ま�
 型として依存しているため）。
 
 - 循環しない。
-- Qt を使わない層（層4〜7）のモジュールは、PySide6・shiboken6 をファイルの上部で読み込まない。関数の中で読み込んで
+- Qt を使わない層（層の一覧の4番目から下）のモジュールは、PySide6・shiboken6 をファイルの上部で読み込まない。関数の中で読み込んで
   よいのは、QT_INSIDE の関数だけ。
-- 下の層から上の層を読み込まない。同じ層の中は読み込んでよいが、画面の層（層2）のモジュールどうしは読み込まない。
+- 下の層から上の層を読み込まない。同じ層の中は読み込んでよいが、画面（ウィンドウ）の層（層の一覧の2番目）のモジュールどうしは
+  読み込まない。
 - RESTRICTED のモジュールは、決めたモジュールからだけ読み込む。
 - すべてのモジュールが、ちょうど1つの層に入っている。
+- コマンドライン（cli・cliflow）は、画面の表示の判断と画面の部品（SCREEN_ONLY）を読み込まない。
+- 文の名前と値を返す層と、その下のデータの層（NO_RENDER_LAYERS）のモジュールは、文にしない。
+- 文の組み立て（wording）の公開の関数は、2つ以上のモジュールから使う（WORDING_SINGLE_USER を除く）。
+- 解析の依頼（analysis）と解析の層のモジュールから、読み込みをたどっても、i18n に届かない。
 
 あわせて、tests・tools の .py も AST で読み、次のことを確かめる。
 
@@ -19,13 +24,13 @@ src/sumikeshi_studio の .py を AST で読み（モジュールは読み込ま�
 - src・tests・tools の「モジュール.名前」の名前と、from … import で取り込む名前が、そのモジュールにある。
 - 仕様の文書（docs/23-spec.md）の「2. 構成」の表に、src のモジュールがちょうど1回ずつある（仕様の文書がなければ
   飛ばす）。
-- 英語の表（i18n_en.EN）の鍵が src にあり、鍵と値とで {name} が同じで、値に日本語がない。src の日本語の文が、英語の
-  表にあるか、日本語のまま残す一覧にある（まだ英語にしていないモジュールを除く）。
+- src の日本語の文は、文の定義（texts.py）か、日本語のまま残す一覧（KEEP_JAPANESE）にある。日本語の f 文字列はない。
 
 層ごとのモジュールの一覧は、このファイルの LAYERS が正。
 """
 
 import ast
+import json
 import re
 import sys
 from dataclasses import dataclass
@@ -42,42 +47,52 @@ LICENSE_HEADER = (
 TESTS = Path(__file__).resolve().parent
 PACKAGE = "sumikeshi_studio"
 
-# 層（上から）。上の層は下の層を読み込んでよい。新しいモジュールは、役目に合う層に足す
+# 層（上から）。上の層は下の層を読み込んでよい。新しいモジュールは、役目に合う層に足す。画面とコマンドラインの文と表示の
+# 部品は、6つの層（層1 文の表・層2 文の組み立て・層3 操作の決まり・層4 表示の判断・層5 画面の部品・層6 コマンドライン）
+# に分け、層の名前に番号を添える。解析とデータのモジュールは、層2・層3と層1のあいだに置く
 LAYERS = [
-    # forminstall は導入（install.ps1）から起動する（様式のフォルダを、画面と同じ設定から決める）。cli はコマンドラインからの
-    # 出力（画面を出さない）
-    ("起動", {"__main__", "launcher", "forminstall", "cli"}),
-    ("画面（ウィンドウ）", {"app", "formswin"}),
+    # 画面の起動（launcher。起動の画面）・コマンドラインからの出力（cli。画面を出さない）・導入（forminstall。install.ps1 から
+    # 起動し、様式のフォルダを画面と同じ設定から決める）
     (
-        "画面の部品と裏で動かす処理",
+        "画面の起動・導入と、コマンドライン（層6）",
+        {"__main__", "launcher", "forminstall", "cli"},
+    ),
+    ("画面（ウィンドウ）（層5）", {"app", "formswin"}),
+    (
+        "画面の部品と裏で動かす処理（層5）",
         {
             "formeditor",
             "formlist",
             "depthdialog",
             "exportflow",
-            "prefs",
             "widgets",
             "pageview",
             "commands",
-            "session",
             "workers",
             "guigc",
             "instance",
             "appicon",
         },
     ),
+    # 画面ごとの表示の判断（presenter）と、コマンドラインの表示の判断（cliflow）。文の名前と値と、ボタンを押せるかを決める
     (
-        "解析の依頼と画面のデータ",
+        "表示の判断（層4）",
         {
-            "review",
-            "reviewtext",
-            "workcache",
-            "analysis",
-            "export",
-            "exporttext",
-            "formstext",
-            "uitext",
+            "reviewpresenter",
+            "formspresenter",
+            "exportpresenter",
+            "pagepresenter",
+            "tones",
+            "cliflow",
         },
+    ),
+    # 画面とコマンドラインの両方が使う、出力の計画・作業ログの1行（層3）と、出す文の名前と値の組み立て（層2）
+    # 画面とコマンドラインが使う、解析のプロセス・出力・起動の準備を動かす部品。Qt を使わない
+    ("解析と出力を進める部品（Qt なし）", {"backend"}),
+    ("操作の決まりと文の組み立て（層3・層2）", {"exportplan", "exportlog", "wording"}),
+    (
+        "画面とコマンドラインが扱うデータと解析の依頼",
+        {"review", "workcache", "analysis", "dispatch", "export"},
     ),
     (
         "解析",
@@ -107,12 +122,24 @@ LAYERS = [
             "formstore",
             "formsave",
             "nativecheck",
+            "notes",
+            "prefs",
+            "prefsini",
             "winjob",
         },
     ),
     (
-        "記録とバージョン",
-        {"crashlog", "worklog", "datadir", "version", "i18n", "i18n_en", "__init__"},
+        "文の表（層1）と記録・バージョン",
+        {
+            "crashlog",
+            "worklog",
+            "datadir",
+            "version",
+            "i18n",
+            "message",
+            "texts",
+            "__init__",
+        },
     ),
 ]
 QT_FREE_FROM = 4  # この番号（1始まり）以降の層は Qt を使わない
@@ -122,10 +149,62 @@ QT_PACKAGES = {"PySide6", "shiboken6"}
 QT_INSIDE = {("crashlog", "install_qt_handler")}
 # 読み込む相手を限るモジュールと、読み込んでよいモジュール
 RESTRICTED = {
-    # 異常終了の記録：プロセスを始めるときの設定をするモジュール
-    "crashlog": {"launcher", "analysis", "cli"},
-    # 解析のプロセスなどをまとめたもの：Session を作る・受け取るウィンドウと、コマンドラインからの出力
-    "session": {"launcher", "app", "formswin", "cli"},
+    # 異常終了の記録：プロセスを始めるときの設定をするモジュールと、受け取って処理を続ける想定外の例外を記録に残す
+    # モジュール（report_unexpected）
+    "crashlog": {
+        "launcher",
+        "analysis",
+        "cli",
+        "backend",
+        "workers",
+        "formsave",
+        "prefs",
+        "exportlog",
+        "forms",
+        "variants",
+    },
+    # 解析と出力を進める部品（Session など）：Session を作る・受け取るウィンドウと、コマンドラインからの出力と、画面の
+    # 持ち主のスレッドを作る裏の処理
+    "backend": {"launcher", "app", "formswin", "cli", "workers"},
+    # 利用者ごとの設定：画面と、コマンドラインと、導入だけが読む（解析とデータの部品が利用者の設定で動きを変えないように）。
+    # 前のバージョンの設定のファイルを読む部品は、利用者ごとの設定だけが使う
+    "prefs": {
+        "launcher",
+        "forminstall",
+        "cli",
+        "app",
+        "formswin",
+        "formeditor",
+        "formlist",
+        "exportflow",
+    },
+    "prefsini": {"prefs"},
+    # 表示の判断（presenter）は、その画面の部品だけが読み込む。墨消しの画面の判断は、起動の画面も読み込む（起動の
+    # 準備に失敗したときのメッセージを、墨消しの画面と同じ文にするため）
+    "reviewpresenter": {"app", "commands", "depthdialog", "launcher"},
+    "formspresenter": {"launcher", "formlist", "formswin", "formeditor"},
+    "exportpresenter": {"exportflow"},
+    "pagepresenter": {"pageview"},
+    # コマンドラインの表示の判断は、コマンドラインだけが読み込む
+    "cliflow": {"cli"},
+}
+# コマンドライン（cli・cliflow）が読み込まない、画面の表示の判断と画面の部品と画面の裏の処理（workers。コマンドラインは
+# Qt のイベントループを使わず、自分のループで動くため）
+SCREEN_ONLY = {
+    "workers",
+    "reviewpresenter",
+    "formspresenter",
+    "exportpresenter",
+    "pagepresenter",
+    "app",
+    "formswin",
+    "formeditor",
+    "formlist",
+    "depthdialog",
+    "exportflow",
+    "widgets",
+    "pageview",
+    "commands",
 }
 # 直すまでの例外：(読み込むモジュール, 読み込まれるモジュール) と、直す段階。
 # 例外を足すのは最後の手段にし、直す段階を書いてから足す。
@@ -428,6 +507,206 @@ def test_restricted_module_is_found(tmp_path):
     ]
 
 
+# 文の名前と値を返す層（表示の判断・操作の決まりと文の組み立て）と、その下のデータの層は、文にしない（render・tr を
+# 呼ばない）。文にするのは、表示する直前の層（画面の部品と、コマンドラインの cli）だけにする
+NO_RENDER_LAYERS = (
+    "表示の判断（層4）",
+    "解析と出力を進める部品（Qt なし）",
+    "操作の決まりと文の組み立て（層3・層2）",
+    "画面とコマンドラインが扱うデータと解析の依頼",
+)
+
+
+def render_calls(source: str) -> list[int]:
+    """文にする呼び出し（render・i18n.render）の行"""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        if (isinstance(f, ast.Name) and f.id == "render") or (
+            isinstance(f, ast.Attribute)
+            and f.attr == "render"
+            and isinstance(f.value, ast.Name)
+            and f.value.id == "i18n"
+        ):
+            found.append(node.lineno)
+    return found
+
+
+def render_problems(src: Path, modules: set[str]) -> list[str]:
+    """文の名前と値を返す層のモジュールの、文にする呼び出し"""
+    problems = []
+    for module in sorted(modules):
+        lines = render_calls((src / f"{module}.py").read_text("utf-8"))
+        problems += [
+            f"{module}.py:{line} が文にしています（render）。この層は文の名前と値を返し、文にするのは表示する直前の"
+            "層だけにしてください"
+            for line in lines
+        ]
+    return problems
+
+
+# 解析のプロセスで依頼を受けるモジュール。解析のプロセスには画面の言語を渡さない（例外と注記は文の型で返し、画面の
+# プロセスが文にする）ので、ここから読み込むモジュールは、文にするモジュール（i18n）を読み込まない
+ANALYSIS_PROCESS_ENTRY = "analysis"
+NO_LANGUAGE_MODULE = "i18n"
+
+
+def reachable(found: list[Import], modules: set[str], start: set[str]) -> set[str]:
+    """start から、パッケージの中の読み込み（関数の中の読み込みを含む）をたどって届くモジュール"""
+    graph: dict[str, set[str]] = {}
+    for i in found:
+        if i.target in modules:
+            graph.setdefault(i.source, set()).add(i.target)
+    seen: set[str] = set()
+    stack = list(start)
+    while stack:
+        m = stack.pop()
+        if m not in seen:
+            seen.add(m)
+            stack += graph.get(m, ())
+    return seen
+
+
+def test_analysis_process_does_not_reach_i18n():
+    """解析の依頼（analysis）と解析の層のモジュールから、読み込みをたどっても、i18n に届かない（解析のプロセスには
+    画面の言語を渡さないので、解析のプロセスで文にすると、言語が決まらない）"""
+    modules, found = imports(SRC)
+    start = dict(LAYERS)["解析"] | {ANALYSIS_PROCESS_ENTRY}
+    seen = reachable(found, modules, start)
+    assert {"analysis", "imaging", "texts"} <= seen  # たどり方が働いている
+    assert NO_LANGUAGE_MODULE not in seen
+
+
+def test_reachable_follows_imports_inside_functions():
+    """読み込みのたどり方は、関数の中の読み込みもたどり、パッケージの外のモジュールは数えない"""
+    found = [
+        Import("a", "b", ""),
+        Import("b", "c", "f"),
+        Import("c", "numpy", ""),
+        Import("d", "a", ""),
+    ]
+    assert reachable(found, {"a", "b", "c", "d"}, {"a"}) == {"a", "b", "c"}
+
+
+def test_text_deciding_layer_does_not_render():
+    """文の名前と値を返す層のモジュールは、文にしない"""
+    modules = set().union(*(dict(LAYERS)[name] for name in NO_RENDER_LAYERS))
+    assert render_problems(SRC, modules) == []
+
+
+def test_render_checks_find_calls(tmp_path):
+    """文にする呼び出しを見つける（画像を描く imaging.render は数えない）"""
+    (tmp_path / "a.py").write_text(
+        "from . import i18n, imaging\nx = i18n.render(m)\ny = imaging.render(p)\n",
+        "utf-8",
+    )
+    (tmp_path / "b.py").write_text("x = 1\n", "utf-8")
+    assert render_problems(tmp_path, {"a", "b"}) == [
+        "a.py:2 が文にしています（render）。この層は文の名前と値を返し、文にするのは表示する直前の層だけにしてください",
+    ]
+
+
+def screen_imports(
+    found: list[Import], sources: set[str], screen: set[str]
+) -> list[str]:
+    """sources のモジュールが、画面だけのモジュール（screen）を読み込んでいる所。同じ層の中の読み込み（例：表示の判断の
+    層の cliflow が reviewpresenter を読み込む）も数える"""
+    return [
+        f"{i.source} が {i.target} を読み込んでいます（コマンドラインは、画面の表示の判断と画面の部品を読み込みません）"
+        for i in found
+        if i.source in sources and i.target in screen
+    ]
+
+
+def test_command_line_does_not_import_screen_modules():
+    """コマンドライン（cli・cliflow）は、画面の表示の判断（presenter）と画面の部品を読み込まない（コマンドラインの表示の
+    判断 cliflow は、presenter と同じ層にあるので、層の決まりだけでは防げない）"""
+    _, found = imports(SRC)
+    assert screen_imports(found, {"cli", "cliflow"}, SCREEN_ONLY) == []
+    assert SCREEN_ONLY <= set().union(*(m for _, m in LAYERS))
+
+
+def test_screen_imports_are_found():
+    """同じ層の中の読み込みも、画面だけのモジュールの読み込みとして見つける"""
+    found = [
+        Import("cliflow", "reviewpresenter", ""),
+        Import("cliflow", "wording", ""),
+        Import("cli", "widgets", "run"),
+        Import("app", "reviewpresenter", ""),
+    ]
+    assert screen_imports(
+        found, {"cli", "cliflow"}, {"reviewpresenter", "widgets"}
+    ) == [
+        "cliflow が reviewpresenter を読み込んでいます（コマンドラインは、画面の表示の判断と画面の部品を読み込みません）",
+        "cli が widgets を読み込んでいます（コマンドラインは、画面の表示の判断と画面の部品を読み込みません）",
+    ]
+
+
+# 文の組み立て（層2。wording）の公開の関数は、2つ以上のモジュールから使う（wording の中のほかの関数から使うものも
+# 数える）。1つのモジュールだけが使う文の組み立ては、そのモジュールの側（表示の判断）に置く。層2の目的は、2つ以上の
+# 使う側が同じ文の組み立てを持たないこと（重ならないこと）なので、層でなくモジュールで数える（画面の判断とコマンドライン
+# の判断は、どちらも表示の判断の層にある）
+WORDING_SINGLE_USER = {
+    # 注記の文は、解析の結果の値から文を作るので、文の組み立ての層に置くと決めた（回帰テストの記録と、測定の
+    # スクリプトも使う）
+    "note_text": "解析の結果の注記の文",
+}
+
+
+def function_users(src: Path, module: str) -> dict[str, set[str]]:
+    """module の公開の関数と、それを使うモジュール（module の中のほかの関数から使うものは、module を数える）"""
+    tree = ast.parse((src / f"{module}.py").read_text("utf-8"))
+    funcs = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and not n.name.startswith("_")
+    ]
+    users: dict[str, set[str]] = {f.name: set() for f in funcs}
+    for f in funcs:
+        for n in ast.walk(f):
+            if isinstance(n, ast.Name) and n.id in users and n.id != f.name:
+                users[n.id].add(module)
+    for path in sorted(src.glob("*.py")):
+        if path.stem == module:
+            continue
+        other = ast.parse(path.read_text("utf-8"))
+        taken = {
+            a.asname or a.name
+            for n in ast.walk(other)
+            if isinstance(n, ast.ImportFrom) and n.level == 1 and n.module == module
+            for a in n.names
+        }
+        for n in ast.walk(other):
+            name = None
+            if (
+                isinstance(n, ast.Attribute)
+                and isinstance(n.value, ast.Name)
+                and n.value.id == module
+            ):
+                name = n.attr
+            elif isinstance(n, ast.Name) and n.id in taken:
+                name = n.id
+            if name in users:
+                users[name].add(path.stem)
+    return users
+
+
+def test_wording_functions_are_used_by_two_or_more_modules():
+    """文の組み立て（wording）の公開の関数は、2つ以上のモジュールから使う（決めた例外を除く）"""
+    users = function_users(SRC, "wording")
+    single = sorted(
+        f for f, u in users.items() if len(u) < 2 and f not in WORDING_SINGLE_USER
+    )
+    stale = sorted(
+        f
+        for f in WORDING_SINGLE_USER
+        if len(users.get(f, set())) >= 2 or f not in users
+    )
+    assert (single, stale) == ([], [])
+
+
 def test_qt_in_qt_free_layer_is_found(tmp_path):
     """Qt を使わない層で、ファイルの上部の Qt と、決めた関数のほかの関数の中の Qt を見つける"""
     pkg = mini(
@@ -516,11 +795,16 @@ def patched_names(tests: Path, modules: set[str]) -> list[tuple[str, str, str]]:
     return found
 
 
-def patch_copies(src: Path, tests: Path) -> list[str]:
-    """src が、テストの置き換える名前を from … import でコピーしている箇所の文の一覧"""
+def patch_copies(
+    src: Path, tests: Path, names: list[tuple[str, str, str]] | None = None
+) -> list[str]:
+    """src が、テストの置き換える名前を from … import でコピーしている箇所の文の一覧。names は patched_names の結果
+    （省くと、tests を読んで求める。求めてあれば渡して、テストのファイルを読み直さない）"""
     modules = {p.stem for p in src.glob("*.py")}
     patched: dict[tuple[str, str], list[str]] = {}
-    for module, name, place in patched_names(tests, modules):
+    if names is None:
+        names = patched_names(tests, modules)
+    for module, name, place in names:
         patched.setdefault((module, name), []).append(place)
     problems = []
     for path in sorted(src.glob("*.py")):
@@ -549,9 +833,10 @@ def test_patched_names_are_not_copied():
     """テストが monkeypatch.setattr で置き換える名前を、src が from … import でコピーしていない（コピーすると、置き換えが
     黙って効かなくなる）"""
     modules = {p.stem for p in SRC.glob("*.py")}
+    names = patched_names(TESTS, modules)
     # 集め方が働いていること（数えたときは55か所）
-    assert len(patched_names(TESTS, modules)) > 40
-    assert patch_copies(SRC, TESTS) == []
+    assert len(names) > 40
+    assert patch_copies(SRC, TESTS, names) == []
 
 
 def test_patch_copies_finds_copies(tmp_path):
@@ -1082,17 +1367,13 @@ def test_overwritten_values_are_found(tmp_path):
 
 JAPANESE = re.compile(r"[ぁ-んァ-ン一-龥]")
 # 意図して2つ以上のファイルに書く文と、その理由。2つ以上のファイルになくなったら、消すよう失敗する
-SAME_TEXTS = {
-    "保存しますか？": "別々の2つの問い（formeditor の保存の前の警告と、formstext.unclear_text）の最後の一句",
-}
+SAME_TEXTS: dict[str, str] = {}
 
 
 def same_texts(src: Path, allowed: dict[str, str]) -> list[str]:
     """src の2つ以上のファイルにある同じ文（allowed のものを除く）と、2つ以上のファイルになくなった allowed の文の一覧"""
     places: dict[str, list[str]] = {}
     for path in sorted(src.glob("*.py")):
-        if path.stem == EN_TABLE_MODULE:  # 英語の表の鍵は、src の日本語の文と同じにする
-            continue
         tree = ast.parse(path.read_text("utf-8"))
         docs = {
             id(n.body[0].value)
@@ -1118,8 +1399,8 @@ def same_texts(src: Path, allowed: dict[str, str]) -> list[str]:
         files = {w.split(":")[0] for w in where}
         if len(files) > 1 and text not in allowed:
             problems.append(
-                f"「{text}」が {'・'.join(where)} にあります。2つ以上の画面に出す文は uitext に、1つの画面の文は"
-                "その画面の文を作るモジュール（formstext・reviewtext・exporttext など）に置いて、ほかから使ってください。意図して同じに"
+                f"「{text}」が {'・'.join(where)} にあります。画面とコマンドラインに出す文は、texts.py に定義して、"
+                "使う所は名前で引いてください。意図して同じに"
                 "しているなら、tests/test_structure.py の SAME_TEXTS に理由を書いて足してください"
                 "（文を変えるときに直し忘れて、画面ごとに文が食い違わないようにするため）"
             )
@@ -1139,7 +1420,7 @@ def test_same_texts_are_in_one_place():
 
 def test_same_texts_finds_copies(tmp_path):
     """2つ以上のファイルにある同じ文を、f 文字列の文字の部分でも見つけ、例外・説明の文・5文字以下・同じファイルの
-    中だけのもの・英語の表の鍵は見つけない。2つ以上のファイルになくなった例外も見つける"""
+    中だけのものは見つけない。2つ以上のファイルになくなった例外も見つける"""
     pkg = mini(
         tmp_path,
         {
@@ -1157,8 +1438,6 @@ def test_same_texts_finds_copies(tmp_path):
                 'Y = "意図して同じにする文"\n'
                 'Z = "短い文です"\n'
             ),
-            # 英語の表の鍵は数えない
-            "i18n_en": 'EN = {"同じファイルの中だけ": "Only in one file"}\n',
         },
     )
     allowed = {"意図して同じにする文": "試験", "もう1つしかない文": "試験"}
@@ -1167,7 +1446,10 @@ def test_same_texts_finds_copies(tmp_path):
         "「画面に出す同じ文」が a.py:3・b.py:3 にあります",
         "「もう1つしかない文」は、もう2つ以上のファイルにありません",
     ]
-    assert "uitext に" in found[0] and "SAME_TEXTS に理由を書いて足して" in found[0]
+    assert (
+        "texts.py に定義して" in found[0]
+        and "SAME_TEXTS に理由を書いて足して" in found[0]
+    )
 
 
 # ---- docs/23 の構成の表と src のモジュールを一致させる
@@ -1252,25 +1534,17 @@ def test_module_table_gaps_finds_differences(tmp_path):
     ]
 
 
-# ---- 英語の表と、英語の表にない文
-# 画面に出す文は、日本語の文を鍵にして英語の表（i18n_en.EN）から引く（i18n.tr）。日本語の文を変えて英語の表の鍵を
-# 変え忘れると、英語の画面に日本語が出る。英語の表の {name} を書き間違えると、文を出すときに失敗する。
+# ---- 日本語の文を、文の定義（texts.py）の外に書かない
+# 画面とコマンドラインに出す文は、texts.py に日本語と英語を並べて定義し、名前で引く。ほかのモジュールに日本語の文を
+# 書くと、英語の画面に日本語が出る。
 
-# 英語の表の検査で日本語として数える文字：かな・漢字に、日本語の句読点・かっこ・記号を足したもの（英語の画面に「。」や
-# 「」が残らないように）
+# 日本語として数える文字：かな・漢字に、日本語の句読点・かっこ・記号を足したもの（英語の画面に「。」や「」が残らない
+# ように）
 JAPANESE_TEXT = re.compile(
     r"[ぁ-んァ-ヶー一-龥々「」『』（）［］【】。、・：；？！／〜]"
 )
-EN_TABLE_MODULE = "i18n_en"  # 英語の表のモジュール（鍵が日本語なので、英語の表にない文の検査では数えない）
-# まだ英語にしていないモジュール。モジュールの文を tr に通して英語の表に足したら、ここから消す。日本語の
-# 文がなくなったのに残っていると失敗する
-NOT_TRANSLATED: set[str] = set()
 # 日本語のまま残す文と、その理由（様式の名前、題名の語、前のバージョンのファイルの名前など）
 KEEP_JAPANESE: dict[str, str] = {
-    # 言語ごとの区切りと引用符（i18n.join・i18n.quoted。日本語の画面で使う）
-    "、": "i18n.join の日本語の区切り",
-    "「」": "i18n.quoted の日本語のかぎかっこ",
-    "『』": "i18n.quoted に渡す二重かぎかっこ（様式の名前を囲む）",
     # 言語を選ぶ欄（どちらの言語の画面でも同じ文を出す）
     "言語 / Language": "言語を選ぶ欄のラベル。読めない言語で起動した人も見つけられるよう、両方の語を出す",
     "日本語": "言語を選ぶ欄の言語の名前。その言語の語で出す",
@@ -1302,23 +1576,14 @@ def docstring_ids(tree: ast.AST) -> set[int]:
     }
 
 
-def is_tr(call: ast.Call) -> bool:
-    """tr(…) か i18n.tr(…) の呼び出し"""
-    f = call.func
-    return (isinstance(f, ast.Name) and f.id == "tr") or (
-        isinstance(f, ast.Attribute) and f.attr == "tr"
-    )
-
-
 @dataclass
 class ModuleTexts:
     """1つのモジュールの、説明の文を除く文字列"""
 
-    plain: list[tuple[int, str]]  # (行, 文)。f 文字列の部分と、tr の文脈を除く
+    plain: list[tuple[int, str]]  # (行, 文)。f 文字列の部分を除く
     fstrings: list[
         tuple[int, str]
     ]  # (行, 文字の部分をつなぎ、値の部分を {…} にしたもの)
-    contexts: list[tuple[int, str, str]]  # tr(文, context=文脈) の (行, 文脈, 文)
 
 
 def module_texts(path: Path) -> ModuleTexts:
@@ -1327,14 +1592,6 @@ def module_texts(path: Path) -> ModuleTexts:
     skip |= {
         id(v) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for v in n.values
     }
-    contexts = []
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Call) and is_tr(n):
-            for k in n.keywords:
-                if k.arg == "context" and isinstance(k.value, ast.Constant):
-                    skip.add(id(k.value))
-                    if n.args and isinstance(n.args[0], ast.Constant):
-                        contexts.append((n.lineno, k.value.value, n.args[0].value))
     plain = [
         (n.lineno, n.value)
         for n in ast.walk(tree)
@@ -1352,103 +1609,35 @@ def module_texts(path: Path) -> ModuleTexts:
         for n in ast.walk(tree)
         if isinstance(n, ast.JoinedStr)
     ]
-    return ModuleTexts(plain, fstrings, contexts)
+    return ModuleTexts(plain, fstrings)
 
 
-def table_problems(src: Path, table: dict) -> list[str]:
-    """英語の表の、src にない鍵、鍵と値とで {name} の名前か数が違うもの、日本語の文字がある値の一覧"""
-    from sumikeshi_studio.i18n import field_names
-
-    strings = {
-        s
-        for path in src.glob("*.py")
-        if path.stem != EN_TABLE_MODULE
-        for _, s in module_texts(path).plain
-    }
-    problems = []
-    for key, value in table.items():
-        if isinstance(key, tuple) and not (
-            len(key) == 2 and all(isinstance(k, str) for k in key)
-        ):
-            problems.append(
-                f"英語の表の鍵 {key!r} は、(文脈, 日本語の文) の組にしてください"
-            )
-            continue
-        if isinstance(value, tuple) and not (
-            len(value) == 2 and all(isinstance(v, str) for v in value)
-        ):
-            problems.append(
-                f"英語の表の値 {value!r} は、英語の文か（単数, 複数）の組にしてください"
-            )
-            continue
-        text = key[1] if isinstance(key, tuple) else key
-        if text not in strings:
-            problems.append(
-                f"英語の表の鍵「{text}」が src にありません。src の文を変えたなら鍵も変え、消したなら英語の表からも"
-                "消してください（src/sumikeshi_studio/i18n_en.py）"
-            )
-        for english in value if isinstance(value, tuple) else (value,):
-            try:
-                same = sorted(field_names(text)) == sorted(field_names(english))
-            except ValueError as e:  # { と } の組が合わない
-                problems.append(
-                    f"「{text}」か英語の「{english}」の {{ }} を読めません（{e}）"
-                )
-                continue
-            if not same:
-                problems.append(
-                    f"「{text}」と英語の「{english}」とで、{{ }} の名前か数が違います"
-                )
-            if JAPANESE_TEXT.search(english):
-                problems.append(
-                    f"「{text}」の英語の「{english}」に、日本語の文字があります"
-                )
-    return problems
-
-
-def untranslated(
-    src: Path, table: dict, pending: set[str], keep: dict[str, str]
-) -> list[str]:
-    """src の日本語の文のうち、英語の表にも、日本語のまま残す一覧（keep）にもないもの、日本語の f 文字列、英語の表に
-    ない文脈の文の一覧（pending のモジュールは数えない）。pending と keep の、もう要らないものも知らせる"""
-    keys = {k[1] if isinstance(k, tuple) else k for k in table}
-    problems, kept, modules = [], set(), set()
+def japanese_outside_texts(src: Path, keep: dict[str, str]) -> list[str]:
+    """src の、文の定義（texts.py）の外の日本語の文のうち、日本語のまま残す一覧（keep）にないものと、日本語の f 文字列の
+    一覧（説明の文は数えない）。keep の、もう src にない文も知らせる"""
+    problems, kept = [], set()
     for path in sorted(src.glob("*.py")):
         module = path.stem
-        modules.add(module)
-        if module == EN_TABLE_MODULE:
+        if module == TEXTS_MODULE:
             continue
-        texts = module_texts(path)
-        plain = [(line, s) for line, s in texts.plain if JAPANESE_TEXT.search(s)]
-        fstrings = [(line, s) for line, s in texts.fstrings if JAPANESE_TEXT.search(s)]
-        kept |= {s for _, s in plain if s in keep}
-        if module in pending:
-            if not plain and not fstrings:
-                problems.append(
-                    f"{module}.py に日本語の文がありません。tests/test_structure.py の NOT_TRANSLATED から消してください"
-                )
-            continue
-        for line, s in plain:
-            if s not in keys and s not in keep:
-                problems.append(
-                    f"「{s}」（{module}.py:{line}）が英語の表にありません。src/sumikeshi_studio/i18n_en.py に英語を"
-                    "足すか、日本語のまま残すなら tests/test_structure.py の KEEP_JAPANESE に理由を書いて足してください"
-                )
-        for line, s in fstrings:
+        found = module_texts(path)
+        for line, s in found.plain:
+            if not JAPANESE_TEXT.search(s):
+                continue
+            if s in keep:
+                kept.add(s)
+                continue
             problems.append(
-                f'「{s}」（{module}.py:{line}）は日本語の f 文字列です。tr("…{{name}}…", name=…) の形に書き換えて'
-                "ください"
+                f"「{s}」（{module}.py:{line}）は、文の定義の外の日本語の文です。画面とコマンドラインに出す文は "
+                "src/sumikeshi_studio/texts.py に日本語と英語を定義して名前で引き、日本語のまま残すなら "
+                "tests/test_structure.py の KEEP_JAPANESE に理由を書いて足してください"
             )
-        for line, context, s in texts.contexts:
-            if (context, s) not in table:
+        for line, s in found.fstrings:
+            if JAPANESE_TEXT.search(s):
                 problems.append(
-                    f"文脈「{context}」の「{s}」（{module}.py:{line}）が英語の表にありません。"
-                    "src/sumikeshi_studio/i18n_en.py に (文脈, 文) の組で足してください"
+                    f"「{s}」（{module}.py:{line}）は日本語の f 文字列です。src/sumikeshi_studio/texts.py に、値を "
+                    "{name} の形で差し込む文を定義してください"
                 )
-    for module in sorted(pending - modules):
-        problems.append(
-            f"{module}.py がありません。tests/test_structure.py の NOT_TRANSLATED から消してください"
-        )
     for s in sorted(set(keep) - kept):
         problems.append(
             f"「{s}」は、もう src にありません。tests/test_structure.py の KEEP_JAPANESE から消してください"
@@ -1456,78 +1645,237 @@ def untranslated(
     return problems
 
 
-def test_english_table_is_consistent():
-    """英語の表の鍵は src にあり、鍵と値とで {name} の名前と数が同じで、値に日本語の文字がない"""
-    from sumikeshi_studio import i18n_en
-
-    assert table_problems(SRC, i18n_en.EN) == []
+# 画面とコマンドラインの文の、日本語と英語の組を書き出したもの（文の持ち方を変える前の組）
+TEXTS_SNAPSHOT = TESTS / "data" / "texts_snapshot.json"
 
 
-def test_japanese_texts_are_in_english_table():
-    """src の日本語の文は、英語の表にあるか、日本語のまま残す一覧にある（まだ英語にしていないモジュールを除く）"""
-    from sumikeshi_studio import i18n_en
-
-    assert untranslated(SRC, i18n_en.EN, NOT_TRANSLATED, KEEP_JAPANESE) == []
+TEXTS_MODULE = "texts"  # 文の定義のモジュール（日本語と英語の文を1か所で定義する）
 
 
-def test_table_problems_finds_mistakes(tmp_path):
-    """src にない鍵、{name} の違い、日本語の文字がある値、形の違う鍵と値、読めない { } を見つける"""
+def text_definitions(src: Path) -> tuple[dict[str, tuple[object, object]], list[str]]:
+    """texts.py の、場面のクラスの中の文の定義（「場面.名前」→ (日本語の文, 英語の文)）と、読めない定義の一覧。
+    定義は、Msg(ja=…, en=…) に、文字列か (単数, 複数) の組をそのまま書く（構文木から読むため）"""
+    found: dict[str, tuple[object, object]] = {}
+    problems = []
+    path = src / f"{TEXTS_MODULE}.py"
+    if not path.exists():
+        return found, problems
+    for scene in ast.parse(path.read_text("utf-8")).body:
+        if not isinstance(scene, ast.ClassDef):
+            continue
+        for node in scene.body:
+            if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)):
+                continue
+            call = node.value
+            if not (isinstance(call.func, ast.Name) and call.func.id == "Msg"):
+                continue
+            name = f"{scene.name}.{node.targets[0].id}"
+            try:
+                args = {k.arg: ast.literal_eval(k.value) for k in call.keywords}
+            except ValueError:
+                problems.append(
+                    f"{name}：文を、文字列か (単数, 複数) の組でそのまま書いてください"
+                )
+                continue
+            if call.args or set(args) != {"ja", "en"}:
+                problems.append(f"{name}：Msg(ja=…, en=…) の形で書いてください")
+                continue
+            found[name] = (args["ja"], args["en"])
+    return found, problems
+
+
+def text_pairs() -> set[tuple[object, object]]:
+    """今の文の、(日本語の文, 英語の文) の組（texts.py の定義の組）。単数と複数は (単数, 複数)"""
+    return set(text_definitions(SRC)[0].values())
+
+
+def definition_problems(src: Path) -> list[str]:
+    """texts.py の文の定義の誤り：読めない定義、文の形（文字列か、2つの文字列の組）、差し込む値の名前が識別子でない
+    （{0}・{} など）、日本語と英語とで {name} の名前と数が違う、英語の文に日本語の文字がある、同じ組（日本語と英語）の
+    定義が2つ以上ある"""
+    from sumikeshi_studio.i18n import field_names
+
+    definitions, problems = text_definitions(src)
+    seen: dict[tuple[object, object], str] = {}
+    for name, (ja, en) in definitions.items():
+        forms = {}
+        for lang, text in (("ja", ja), ("en", en)):
+            if isinstance(text, str):
+                forms[lang] = [text]
+            elif (
+                isinstance(text, tuple)
+                and len(text) == 2
+                and all(isinstance(t, str) for t in text)
+            ):
+                forms[lang] = list(text)
+            else:
+                problems.append(
+                    f"{name}：{lang} は、文字列か (単数, 複数) の組にしてください"
+                )
+        if len(forms) < 2:
+            continue
+        want = sorted(field_names(forms["ja"][0]))
+        for lang in ("ja", "en"):
+            for text in forms[lang]:
+                if not all(n.isidentifier() for n in field_names(text)):
+                    problems.append(
+                        f"{name}：差し込む値の名前が、識別子でない所があります（{lang}：{text!r}。"
+                        "波括弧をそのまま出すときは {{ }} と書きます）"
+                    )
+                if sorted(field_names(text)) != want:
+                    problems.append(
+                        f"{name}：差し込む値の名前が、日本語の文と違います（{lang}：{text!r}）"
+                    )
+        for text in forms["en"]:
+            if JAPANESE.search(text):
+                problems.append(f"{name}：英語の文に日本語の文字があります（{text!r}）")
+        pair = (ja, en)
+        if pair in seen:
+            problems.append(f"{name}：{seen[pair]} と同じ文です")
+        seen.setdefault(pair, name)
+    return problems
+
+
+def text_reference_problems(src: Path) -> list[str]:
+    """src の文の定数の参照（texts.場面.名前、texts から読み込んだ場面の 場面.名前、texts.py の中の 場面.名前）が、
+    texts.py の定義にあるか。定義のうち、どこからも指されていないものも見つける"""
+    definitions, _ = text_definitions(src)
+    scenes = {name.split(".")[0] for name in definitions}
+    referenced: set[str] = set()
+    problems = []
+    for path in sorted(src.glob("*.py")):
+        tree = ast.parse(path.read_text("utf-8"))
+        module_names = set()  # texts を指す名前（from . import texts）
+        scene_names = set()  # 場面を指す名前（from .texts import Export など。texts.py の中では、そこの場面）
+        if path.stem == TEXTS_MODULE:
+            scene_names |= scenes
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 1:
+                for alias in node.names:
+                    if node.module is None and alias.name == TEXTS_MODULE:
+                        module_names.add(alias.asname or alias.name)
+                    elif node.module == TEXTS_MODULE and alias.name[:1].isupper():
+                        scene_names.add(alias.asname or alias.name)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Attribute):
+                continue
+            target = node.value
+            if (
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id in module_names
+            ):
+                ref = f"{target.attr}.{node.attr}"
+            elif isinstance(target, ast.Name) and target.id in scene_names:
+                ref = f"{target.id}.{node.attr}"
+            else:
+                continue
+            referenced.add(ref)
+            if ref not in definitions:
+                problems.append(
+                    f"{path.name}:{node.lineno}：{ref} は texts.py にありません"
+                )
+    for name in definitions:
+        if name not in referenced:
+            problems.append(f"{name}：どこからも指されていません")
+    return problems
+
+
+def test_texts_are_same_as_snapshot():
+    """画面とコマンドラインの文（日本語と英語の組）は、書き出した組（tests/data/texts_snapshot.json）と1文字も
+    違わない。文の持ち方を変えたとき（文に名前を付けて、texts.py に日本語と英語を定義する形にしたとき）に、文が
+    変わっていないことを確かめる。文を変えたときは、この組も直す"""
+    rows = json.loads(TEXTS_SNAPSHOT.read_text("utf-8"))
+    snapshot = {
+        (r["ja"], tuple(r["en"]) if isinstance(r["en"], list) else r["en"])
+        for r in rows
+    }
+    assert text_pairs() == snapshot
+
+
+def test_text_definitions_are_consistent():
+    """texts.py の文の定義：日本語と英語とで差し込む値の名前と数が同じで、英語の文に日本語の文字がなく、同じ組の定義が
+    2つ以上ない"""
+    assert definition_problems(SRC) == []
+
+
+def test_text_references_exist():
+    """src の文の定数の参照は、すべて texts.py の定義にあり、定義はどれも、どこかから指されている"""
+    assert text_reference_problems(SRC) == []
+
+
+def test_text_checks_find_mistakes(tmp_path):
+    """文の定義の検査は、読めない定義・値の名前の違い・英語の日本語の文字・同じ組を見つけ、参照の検査は、定義にない
+    参照と、指されていない定義を見つける"""
     pkg = mini(
         tmp_path,
         {
-            "a": '"""説明の文は数えない"""\n\nA = "様式を開く"\nB = "{n}ページ"\nC = "{name}を消す"\nD = "見本"\n'
+            "texts": (
+                "from .message import Msg\n"
+                "TEXT = 'x'\n"
+                "class Scene:\n"
+                "    OK = Msg(ja='{a}件', en=('{a} file', '{a} files'))\n"
+                "    WRONG = Msg(ja='{a}件', en='{b} files')\n"
+                "    KANA = Msg(ja='はい', en='はい')\n"
+                "    SAME = Msg(ja='{a}件', en=('{a} file', '{a} files'))\n"
+                "    BUILT = Msg(ja=TEXT, en='x')\n"
+                "    UNUSED = Msg(ja='未使用', en='unused')\n"
+                "    INDEX = Msg(ja='{0}件', en='{0} files')\n"
+                "    def helper():\n"
+                "        return Scene.OK\n"
+            ),
+            "top": (
+                "from . import texts\n"
+                "from .texts import Scene\n"
+                "A = texts.Scene.WRONG\n"
+                "B = Scene.KANA\n"
+                "C = Scene.SAME\n"
+                "E = Scene.MISSING\n"
+                "F = texts.Other.X\n"
+                "G = Scene.INDEX\n"
+            ),
         },
     )
-    table = {
-        "様式を開く": "Open a form",
-        "説明の文は数えない": "Not counted",
-        ("ボタン", "{n}ページ"): ("{n} page", "{count} pages"),
-        "{name}を消す": "Delete {name} 様式",
-        ("ボタン",): "Bad key",
-        "見本": ("Sample",),
-        "{name}を消す ": "{name",
-    }
-    assert [p.split("。")[0] for p in table_problems(pkg, table)] == [
-        "英語の表の鍵「説明の文は数えない」が src にありません",
-        "「{n}ページ」と英語の「{count} pages」とで、{ } の名前か数が違います",
-        "「{name}を消す」の英語の「Delete {name} 様式」に、日本語の文字があります",
-        "英語の表の鍵 ('ボタン',) は、(文脈, 日本語の文) の組にしてください",
-        "英語の表の値 ('Sample',) は、英語の文か（単数, 複数）の組にしてください",
-        "英語の表の鍵「{name}を消す 」が src にありません",
-        "「{name}を消す 」か英語の「{name」の { } を読めません（expected '}' before end of string）",
+    assert definition_problems(pkg) == [
+        "Scene.BUILT：文を、文字列か (単数, 複数) の組でそのまま書いてください",
+        "Scene.WRONG：差し込む値の名前が、日本語の文と違います（en：'{b} files'）",
+        "Scene.KANA：英語の文に日本語の文字があります（'はい'）",
+        "Scene.SAME：Scene.OK と同じ文です",
+        "Scene.INDEX：差し込む値の名前が、識別子でない所があります（ja：'{0}件'。波括弧をそのまま出すときは {{ }} と書きます）",
+        "Scene.INDEX：差し込む値の名前が、識別子でない所があります（en：'{0} files'。波括弧をそのまま出すときは {{ }} と書きます）",
+    ]
+    assert text_reference_problems(pkg) == [
+        "top.py:6：Scene.MISSING は texts.py にありません",
+        "top.py:7：Other.X は texts.py にありません",
+        "Scene.UNUSED：どこからも指されていません",
     ]
 
 
-def test_untranslated_finds_missing_texts(tmp_path):
-    """英語の表にない日本語の文、日本語の f 文字列、英語の表にない文脈の文を見つけ、まだ英語にしていないモジュールと
-    説明の文は数えない。要らなくなった NOT_TRANSLATED と KEEP_JAPANESE の項目も見つける"""
+def test_japanese_texts_are_in_texts_module():
+    """src の日本語の文は、文の定義（texts.py）か、日本語のまま残す一覧にある。日本語の f 文字列はない"""
+    assert japanese_outside_texts(SRC, KEEP_JAPANESE) == []
+
+
+def test_japanese_outside_texts_finds_texts(tmp_path):
+    """文の定義の外の日本語の文と、日本語の f 文字列を見つけ、文の定義と説明の文は数えない。要らなくなった KEEP_JAPANESE
+    の項目も見つける"""
     pkg = mini(
         tmp_path,
         {
             "a": (
                 '"""説明の文は数えない"""\n\n'
-                'A = "表にある文"\n'
-                'B = "表にない文"\n'
-                'C = "残す文"\n'
-                'D = f"{1}ページ"\n'
-                'E = "english only"\n'
-                'F = tr("編集", context="ボタン")\n'
-                'G = i18n.tr("編集", context="題名")\n'
+                'A = "定義の外の文"\n'
+                'B = "残す文"\n'
+                'C = f"{1}ページ"\n'
+                'D = "english only"\n'
             ),
-            "b": 'X = "まだ英語にしていない文"\nY = f"{1}件"\n',
-            "c": 'Z = "english only"\n',
-            "i18n_en": 'EN = {"表にある文": "In the table"}\n',
+            "texts": 'X = "定義の中の文"\n',
         },
     )
-    table = {"表にある文": "In the table", ("ボタン", "編集"): "Edit"}
     keep = {"残す文": "試験", "もうない文": "試験"}
-    found = untranslated(pkg, table, {"b", "c", "gone"}, keep)
-    assert [p.split("。")[0] for p in found] == [
-        "「表にない文」（a.py:4）が英語の表にありません",
-        "「{…}ページ」（a.py:6）は日本語の f 文字列です",
-        "文脈「題名」の「編集」（a.py:9）が英語の表にありません",
-        "c.py に日本語の文がありません",
-        "gone.py がありません",
+    assert [p.split("。")[0] for p in japanese_outside_texts(pkg, keep)] == [
+        "「定義の外の文」（a.py:3）は、文の定義の外の日本語の文です",
+        "「{…}ページ」（a.py:5）は日本語の f 文字列です",
         "「もうない文」は、もう src にありません",
     ]
 

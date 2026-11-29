@@ -5,6 +5,7 @@
 解析そのものは置き換えて、呼ばれた回数だけを数える（1ページの解析には数秒かかるため）。
 """
 
+import dataclasses
 import shutil
 
 import conftest
@@ -79,16 +80,18 @@ def test_replaced_analysis_is_neither_reused_nor_kept(calls, tmp_path, monkeypat
     assert len(list((tmp_path / "store").glob("*.pickle"))) == 1
 
 
-def test_key_follows_page_language_and_template_image(tmp_path):
-    """鍵は、ページ・向き・OCR・画面の言語と、様式の中身・見本の画像の中身で変わり、様式を置いたフォルダでは
-    変わらない"""
+def test_key_follows_page_and_template_image(tmp_path):
+    """鍵は、ページ・向き・OCR と、様式の中身・見本の画像の中身で変わり、様式を置いたフォルダと画面の言語では
+    変わらない（解析の結果の注記は、文の型で持つ）"""
     page = imaging.open_pages(PAGE)[0]
     engine = ocr.Engine.RAPIDOCR
     base = conftest._analysis_key(page, None, engine, bundled_forms())
     assert conftest._analysis_key(page, 1, engine, bundled_forms()) != base
     i18n.set_language(i18n.EN)
-    assert conftest._analysis_key(page, None, engine, bundled_forms()) != base
-    i18n.set_language(i18n.JA)
+    try:
+        assert conftest._analysis_key(page, None, engine, bundled_forms()) == base
+    finally:
+        i18n.set_language(i18n.JA)
     sets = []
     for name in ("a", "b"):
         install_bundled(tmp_path / name)
@@ -102,3 +105,52 @@ def test_key_follows_page_language_and_template_image(tmp_path):
     assert conftest._analysis_key(
         page, None, engine, sets[0]
     ) != conftest._analysis_key(page, None, engine, sets[1])
+
+
+def test_key_ignores_save_information_but_not_contents(calls, tmp_path, monkeypatch):
+    """鍵は、様式の保存の情報（日時・保存した人・保存したバージョン）では変わらない。そのため、同じ中身の様式を
+    別のときに保存した組（回帰テストと test_similar_forms の令和8年分の様式など）で、解析を共有する。様式の中身
+    （識別子・欄・題名の語など）が違えば、鍵は変わる。使い回した結果の使った様式は、渡した組の様式にする"""
+    page = imaging.open_pages(PAGE)[0]
+    engine = ocr.Engine.RAPIDOCR
+    forms = bundled_forms()
+    saved = tuple(
+        dataclasses.replace(
+            s, updated_at="2026-01-01T00:00:00", updated_by="別の人", saved_with="9.9.9"
+        )
+        for s in forms
+    )
+    assert conftest._analysis_key(page, None, engine, saved) == conftest._analysis_key(
+        page, None, engine, forms
+    )
+    renamed = (dataclasses.replace(forms[0], id="u-other"), *forms[1:])
+    assert conftest._analysis_key(
+        page, None, engine, renamed
+    ) != conftest._analysis_key(page, None, engine, forms)
+    worded = (dataclasses.replace(forms[0], title_words=("別の語",)), *forms[1:])
+    assert conftest._analysis_key(page, None, engine, worded) != conftest._analysis_key(
+        page, None, engine, forms
+    )
+
+    # 使い回した結果の used と similar は、渡した組の様式（保存の情報も、渡したもの）にする
+    def analyze(page, *args, formset, **kwargs):
+        calls.append(page.path)
+        return pipeline.PageResult(
+            quarter_turns=0,
+            skew=0.0,
+            orientation_confident=True,
+            work=None,
+            boxes=[],
+            form="試験",
+            used=tuple(formset[:1]),
+            similar=tuple(formset[1:2]),
+        )
+
+    monkeypatch.setattr(conftest, "_ANALYZE", analyze)
+    first = copied(PAGE, tmp_path / "a.png")
+    conftest.cached_analyze(first, formset=forms)
+    conftest._analyzed.clear()  # ほかのワーカーと同じく、共有のフォルダから読む
+    res = conftest.cached_analyze(first, formset=saved)
+    assert calls == [tmp_path / "a.png"]
+    assert res.used == saved[:1] and res.similar == saved[1:2]
+    assert res.used[0].updated_by == "別の人"

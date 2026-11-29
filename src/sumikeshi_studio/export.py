@@ -16,13 +16,15 @@ import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePath
+from typing import BinaryIO
 
 import cv2
 import numpy as np
 
 from . import boxes, folders, imaging
-from .i18n import tr
+from .message import Msg, TextError
 from .pipeline import PageResult
+from .texts import Export
 
 # 墨消しする範囲は広げない（印刷された枠からはみ出さないため）
 JPEG_QUALITY = 90
@@ -44,7 +46,7 @@ class PageJob:
 
     @classmethod
     def of(cls, source: imaging.SourcePage, res: PageResult | None) -> PageJob:
-        """幅か高さが0以下か、有限の数でない範囲（角が3つ未満の範囲を含む）があれば ValueError（黙って塗らないことを
+        """幅か高さが0以下か、有限の数でない範囲（角が3つ未満の範囲を含む）があれば ExportError（黙って塗らないことを
         なくすため）
 
         res が None（解析が失敗したページ）なら、向きと傾きを直さず、墨消しする範囲のない依頼にする。コマンドラインから
@@ -65,12 +67,7 @@ class PageJob:
                 and h > 0
                 and (b.corners is None or len(b.corners) >= 3)
             ):
-                raise ValueError(
-                    tr(
-                        "墨消しする範囲の大きさが正しくありません（{kind}）",
-                        kind=boxes.kind_text(b.kind),
-                    )
-                )
+                raise ExportError(Export.BOX_INVALID(kind=boxes.kind_text(b.kind)))
         return cls(source, res.quarter_turns, res.skew, res.work_shape, rects, polygons)
 
 
@@ -96,19 +93,8 @@ class ExportReport:
     masked: int = 0  # 墨消しした範囲の数
 
 
-class ExportError(Exception):
+class ExportError(TextError):
     """出力できなかった理由（画面に出す文を持つ）。入力ファイルが変わっていた、出力先のファイルを置き換えられない、など"""
-
-
-# 開いた後に入力ファイルが変わっていたとき
-CHANGED = (
-    "開いた後に、入力ファイルが変わっています（大きさか更新日時が違います）。"
-    "開き直して確かめてから出力してください。"
-)
-REPLACE_FAILED = (
-    "出力先の同じ名前のファイルを、ほかのソフトが開いている可能性があります（{error}）"
-)
-FOLDER_FAILED = "出力先のフォルダを作れませんでした（{error}）: {folder}"
 
 
 def check_unchanged(path: Path, stamp: tuple[int, int] | None) -> None:
@@ -121,7 +107,7 @@ def check_unchanged(path: Path, stamp: tuple[int, int] | None) -> None:
     except OSError:
         now = None
     if now != stamp:
-        raise ExportError(tr(CHANGED))
+        raise ExportError(Export.INPUT_CHANGED)
 
 
 def export(
@@ -130,17 +116,20 @@ def export(
     progress: Callable[[int, int, str], None] | None = None,
     mask_pages: PageMasker | None = None,
     before_replace: Callable[[], None] | None = None,
+    replace: bool = True,
 ) -> ExportReport:
-    """確定した範囲の画素を墨消しし、画像だけのPDFを作り直して保存する
+    """確定した範囲の画素を墨消しした、画像だけの PDF を作り直し、一時的な名前で書いてから出力先の名前にする
 
     元のファイルの文字情報（スキャナーのOCRが付けた透明な文字を含む）・注釈・入力欄・しおり・
     添付ファイル・メタデータは引き継がない。出力したPDFは、ページごとに画像1つだけを持つ。
-    mask_pages を渡すと、ページを墨消しする処理をそれで行う（解析のプロセスに頼んで並べて行う。workers.Exporter が
+    mask_pages を渡すと、ページを墨消しする処理をそれで行う（解析のプロセスに頼んで並べて行う。backend.Exporter が
     analysis.mask_page を使うものを渡す）。省くと、このスレッドで1ページずつ行う。
 
     出力先と同じフォルダに一時的な名前（.<出力の名前>.<8桁>.tmp）のファイルを作り、1ページ墨消しするたびに書き足して、
     書き終わってから正式な名前にする（保存の途中で失敗したときに、前の出力を壊さないため）。before_replace は、
     正式な名前にする直前に呼ぶ（入力ファイルが変わっていないかを確かめる。例外を出せば出力しない）。
+    replace が False なら（上書きを確かめていないファイル）、正式な名前にするときに同じ名前のファイルがあれば、置き換えずに
+    ExportError（Export.OUTPUT_EXISTS）にする（上書きを尋ねた後に、出力先に同じ名前のファイルができたとき）。
     途中で失敗したときは、一時的な名前のファイルを消してから例外を出す。
     """
     mask_pages = mask_pages or (lambda jobs: map(mask_page, jobs))
@@ -152,38 +141,87 @@ def export(
         out_path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise ExportError(
-            tr(FOLDER_FAILED, error=type(e).__name__, folder=out_path.parent)
+            Export.OUTPUT_FOLDER_FAILED(error=type(e).__name__, folder=out_path.parent)
         ) from e
     try:
         with tmp.open("wb") as f:
-            out = PdfWriter(f)
-            _notify(progress, 0, total, tr("1ページ目を墨消ししています"))
-            for i, (job, image) in enumerate(zip(jobs, mask_pages(jobs))):
-                report.masked += image.masked
-                out.add_page(image, image.dpi)
-                _notify(
-                    progress,
-                    i + 1,
-                    total,
-                    tr("{number}ページ目を墨消ししました", number=i + 1),
-                )
-            out.close()
+            report.masked = _write_pdf(f, jobs, mask_pages, progress)
         if before_replace is not None:
             before_replace()
-        try:
-            os.replace(tmp, out_path)
-        except PermissionError as e:
-            raise ExportError(
-                tr(REPLACE_FAILED, error=f"{type(e).__name__}: {e}")
-            ) from e
+        _rename_output(tmp, out_path, replace)
     except BaseException:
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
         raise
-    _notify(progress, total, total, tr("出力しました"))
+    _notify(progress, total, total, Export.FILE_EXPORTED)
     return report
+
+
+def _write_pdf(
+    f: BinaryIO,
+    jobs: list[PageJob],
+    mask_pages: PageMasker,
+    progress: Callable[[int, int, Msg], None] | None,
+) -> int:
+    """jobs のページを墨消しした画像を、画像だけの PDF として f に書く（1ページずつ書き足す）。墨消しした範囲の数を
+    返す"""
+    total = len(jobs)
+    masked = 0
+    out = PdfWriter(f)
+    _notify(progress, 0, total, Export.PAGE_MASKING)
+    for i, (job, image) in enumerate(zip(jobs, mask_pages(jobs))):
+        masked += image.masked
+        out.add_page(image, image.dpi)
+        _notify(progress, i + 1, total, Export.PAGE_MASKED(number=i + 1))
+    out.close()
+    return masked
+
+
+def _rename_output(tmp: Path, out_path: Path, replace: bool) -> None:
+    """書き終えた一時的な名前のファイル tmp を、出力先の名前 out_path にする。replace が False なら、同じ名前のファイルが
+    あれば置き換えずに ExportError（Export.OUTPUT_EXISTS）。置き換えられなければ（ほかのソフトが開いているなど）
+    ExportError（Export.REPLACE_FAILED）"""
+    try:
+        if replace:
+            os.replace(tmp, out_path)
+        else:
+            _rename_new(tmp, out_path)
+    except FileExistsError as e:
+        raise ExportError(Export.OUTPUT_EXISTS(name=out_path.name)) from e
+    except PermissionError as e:
+        raise ExportError(
+            Export.REPLACE_FAILED(error=f"{type(e).__name__}: {e}")
+        ) from e
+
+
+def _rename_new(tmp: Path, out_path: Path) -> None:
+    """tmp を out_path の名前にする。out_path がすでにあれば、置き換えずに FileExistsError
+
+    Windows の os.rename（MoveFileEx を、置き換えの指定なしで呼ぶ）は、同じ名前のファイルがあれば失敗する。ほかの OS の
+    os.rename は置き換えるので、os.link（同じ名前のファイルがあれば失敗する）で名前を付けてから、一時的な名前を消す。
+    どちらも、確かめてから名前を付けるあいだに、ほかのプロセスが同じ名前のファイルを作る隙がない。
+
+    ハードリンクを作れないファイルシステム（FAT・exFAT、Unix の拡張のない SMB の共有フォルダなど。os.link が EPERM・
+    ENOTSUP などを出す）では、同じ名前のファイルがあれば失敗する開き方（O_EXCL）で正式な名前の空のファイルを先に作り、
+    それを置き換える。隙は、ほかのプロセスが、先に作った空のファイルを置き換えたときだけになる"""
+    if os.name == "nt":
+        os.rename(tmp, out_path)
+        return
+    try:
+        os.link(tmp, out_path)
+    except FileExistsError:
+        raise
+    except OSError:
+        os.close(os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+        try:
+            os.replace(tmp, out_path)
+        except BaseException:
+            out_path.unlink(missing_ok=True)  # 先に作った空のファイル
+            raise
+        return
+    tmp.unlink()
 
 
 class PdfWriter:
@@ -281,7 +319,7 @@ def mask_page(job: PageJob) -> PageImage:
     compact = _compact(img)
     ok, buf = cv2.imencode(".jpg", compact, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
     if not ok:
-        raise RuntimeError(tr("画像の圧縮に失敗しました"))
+        raise ExportError(Export.COMPRESS_FAILED)
     components = 1 if compact.ndim == 2 else 3
     masked = len(job.rects) + len(job.polygons)
     return PageImage(
@@ -313,7 +351,7 @@ def output_paths(
 
 def _temporary(out_path: Path, mark: str) -> Path:
     """書いている途中の一時的な名前（出力先と同じフォルダの .<出力の名前>.<8桁>.tmp）。名前の長さを変えたら、
-    exporttext.TEMPORARY_EXTRA も直す"""
+    exportplan.TEMPORARY_EXTRA も直す"""
     return out_path.with_name(f".{out_path.name}.{mark}.tmp")
 
 

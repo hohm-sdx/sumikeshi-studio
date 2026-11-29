@@ -3,17 +3,22 @@
 """入力のファイルを開いて画像にする処理と、出力の名前のテスト（OCRを使わないので短時間で終わる）"""
 
 import io
+import re
+import subprocess
+import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pypdfium2 as pdfium
 import pytest
+from conftest import shown
 from PIL import Image, TiffImagePlugin
 from scan import DATA, SAMPLES, page_image
 from userforms import bundled_forms
 
-from sumikeshi_studio import export, imaging, pipeline
+from sumikeshi_studio import export, i18n, imaging, pipeline
 
 
 def test_tiff_pages_have_resolution_of_each_image(tmp_path):
@@ -52,7 +57,7 @@ def test_image_of_other_format_is_not_opened_by_its_suffix(name):
         assert (
             im.format == UNOPENED[name]
         )  # 中身はその形式（tools/make_test_images.py）
-    with pytest.raises(imaging.InputError, match=rf"^画像を開けません: {name}$"):
+    with raises_input_error(rf"^画像を開けません: {name}$"):
         imaging.open_pages(path)
 
 
@@ -74,6 +79,43 @@ def test_images_of_supported_formats_open(tmp_path, kind):
     Image.new("RGB", (64, 48), "white").save(path, format=kind)
     (page,) = imaging.open_pages(path)
     assert imaging.render(page).shape == (48, 64, 3)
+
+
+# 別のプロセスで動かす処理：画像を1つ開いて描き、Pillow のツールが使わない部品（WebP・AVIF の読み方の拡張モジュール）を読み込んだ
+# かを書く
+OPEN_WITHOUT_ALL_PLUGINS = """
+import sys
+from pathlib import Path
+from sumikeshi_studio import imaging
+(page,) = imaging.open_pages(Path(sys.argv[1]))
+imaging.render(page)
+print(sorted(m for m in ("PIL._webp", "PIL._avif") if m in sys.modules))
+"""
+
+
+def test_opening_images_does_not_load_all_pillow_plugins(tmp_path):
+    """JPEG・PNG・TIFF・BMP の画像（拡張子が別の形式のものも）を開いて描いても、Pillow のすべての読み方を読み込まない（PIL._webp・
+    PIL._avif を読み込まない）。Image.open は、開く形式の読み方が読み込まれていないと、すべての読み方を読み込むため（Windows の
+    試験用の PC で、TIFF と BMP を開いたときに、ツールが使わないとした PIL._webp・PIL._avif が読み込まれた）。ほかのテストが Pillow の
+    読み方を読み込んだプロセスと分け、先に開いた画像の読み方が残らないように、画像ごとに別のプロセスで確かめる"""
+    found = {}
+    for kind, suffix in (
+        ("JPEG", ".jpg"),
+        ("PNG", ".png"),
+        ("TIFF", ".tif"),
+        ("BMP", ".bmp"),
+        ("TIFF", ".png"),
+        ("BMP", ".jpg"),
+    ):
+        path = tmp_path / f"{kind}{suffix}"
+        Image.new("RGB", (64, 48), "white").save(path, format=kind)
+        found[path.name] = subprocess.run(
+            [sys.executable, "-c", OPEN_WITHOUT_ALL_PLUGINS, str(path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    assert found == dict.fromkeys(found, "[]")
 
 
 def test_output_paths_avoid_same_name(tmp_path):
@@ -183,21 +225,85 @@ def test_form_field_values_are_rendered():
     assert np.count_nonzero(gray[600:660, 600:1000] < 128) > 300
 
 
+def reason(e: imaging.InputError) -> str:
+    """入力のファイルを読めない理由の、画面に出す文（今の言語の文）"""
+    return shown(e.text)
+
+
+@contextmanager
+def raises_input_error(pattern: str):
+    """入力のファイルを読めない例外が出て、画面に出す文が pattern に当たる"""
+    with pytest.raises(imaging.InputError) as caught:
+        yield
+    assert re.search(pattern, reason(caught.value)), reason(caught.value)
+
+
+def test_input_error_texts_in_both_languages(tmp_path):
+    """入力のファイルを読めない理由は、画面の言語の文になる（ない・種類が違う・壊れた PDF・パスワード付きの PDF・
+    ページのない PDF・壊れた画像）"""
+    broken = tmp_path / "壊れた.pdf"
+    broken.write_bytes(b"not a pdf")
+    empty = _write_pdf(
+        tmp_path / "空.pdf",
+        [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [] /Count 0 >>"],
+    )
+    bad_image = tmp_path / "壊れた.png"
+    bad_image.write_bytes(b"not an image")
+    other = tmp_path / "メモ.txt"
+    other.write_text("x", "utf-8")
+    cases = [
+        (
+            tmp_path / "none.pdf",
+            "ファイルが見つかりません: none.pdf",
+            "File not found: none.pdf",
+        ),
+        (
+            other,
+            "この種類のファイルは開けません: メモ.txt",
+            "This type of file cannot be opened: メモ.txt",
+        ),
+        (
+            broken,
+            "PDFを開けません（壊れている可能性があります）: 壊れた.pdf",
+            "Cannot open the PDF (it may be broken): 壊れた.pdf",
+        ),
+        (
+            DATA / "試験_パスワード付き.pdf",
+            "パスワード付きのPDFは開けません: 試験_パスワード付き.pdf",
+            "Password-protected PDFs cannot be opened: 試験_パスワード付き.pdf",
+        ),
+        (empty, "ページがありません: 空.pdf", "The file has no pages: 空.pdf"),
+        (
+            bad_image,
+            "画像を開けません: 壊れた.png",
+            "Cannot open the image: 壊れた.png",
+        ),
+    ]
+    for language, index in ((i18n.JA, 1), (i18n.EN, 2)):
+        i18n.set_language(language)
+        try:
+            for case in cases:
+                with pytest.raises(imaging.InputError) as caught:
+                    imaging.open_pages(case[0])
+                assert reason(caught.value) == case[index]
+        finally:
+            i18n.set_language(i18n.JA)
+
+
 def test_pdf_open_errors_and_japanese_name(tmp_path):
     """壊れた PDF、パスワード付きの PDF、ページのない PDF は理由を示して開かない。日本語の名前のファイルも開ける"""
-    import pytest
 
     broken = tmp_path / "壊れた.pdf"
     broken.write_bytes(b"not a pdf")
-    with pytest.raises(imaging.InputError, match="壊れている可能性"):
+    with raises_input_error("壊れている可能性"):
         imaging.open_pages(broken)
-    with pytest.raises(imaging.InputError, match="パスワード付き"):
+    with raises_input_error("パスワード付き"):
         imaging.open_pages(DATA / "試験_パスワード付き.pdf")
     empty = _write_pdf(
         tmp_path / "空.pdf",
         [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [] /Count 0 >>"],
     )
-    with pytest.raises(imaging.InputError, match="ページがありません"):
+    with raises_input_error("ページがありません"):
         imaging.open_pages(empty)
     named = _inline_image_pdf(tmp_path / "日本語の名前の申告書.pdf")
     assert len(imaging.open_pages(named)) == 1
@@ -592,9 +698,7 @@ def test_too_many_pixels_stop_before_making_array(tmp_path, monkeypatch):
         return real(shape, *args, **kwargs)
 
     monkeypatch.setattr(imaging.np, "empty", empty)
-    with pytest.raises(
-        imaging.InputError, match=r"画像が大きすぎます（60000×60000画素）"
-    ):
+    with raises_input_error(r"画像が大きすぎます（60000×60000画素）"):
         imaging.render(second, imaging.WORK_DPI)
     with pytest.raises(imaging.InputError):
         pipeline.analyze(second, formset=bundled_forms())
@@ -604,7 +708,7 @@ def test_too_many_pixels_stop_before_making_array(tmp_path, monkeypatch):
     near = tmp_path / "near.tif"
     Image.new("L", (600, 600), 255).save(near, dpi=(100, 400))
     (page,) = imaging.open_pages(near)
-    with pytest.raises(imaging.InputError, match=r"（2400×600画素）"):
+    with raises_input_error(r"（2400×600画素）"):
         imaging.render(page)
 
 
@@ -636,11 +740,11 @@ def test_unreadable_page_and_locked_file(tmp_path, monkeypatch):
     monkeypatch.setattr(imaging, "_open_pdf", open_pdf)
     (page,) = imaging.open_pages(bad)
     unreadable = "^PDF の1ページ目を読めません: bad.pdf$"
-    with pytest.raises(imaging.InputError, match=unreadable):
+    with raises_input_error(unreadable):
         imaging.resolve(page)
-    with pytest.raises(imaging.InputError, match=unreadable):
+    with raises_input_error(unreadable):
         imaging.render_pdf_page(bad, 0, 1.0)
-    with pytest.raises(imaging.InputError, match=unreadable):
+    with raises_input_error(unreadable):
         pipeline.analyze(page, formset=bundled_forms())
     (page,) = imaging.open_pages(good)
     assert imaging.resolve(page).dpi > 0
@@ -649,12 +753,10 @@ def test_unreadable_page_and_locked_file(tmp_path, monkeypatch):
         return False
 
     monkeypatch.setattr(imaging.pdfium_c, "FPDF_GetPageSizeByIndexF", no_size)
-    with pytest.raises(imaging.InputError, match=unreadable):
+    with raises_input_error(unreadable):
         imaging.open_pages(bad)
 
-    with pytest.raises(
-        imaging.InputError, match="^ファイルが見つかりません: none.pdf$"
-    ):
+    with raises_input_error("^ファイルが見つかりません: none.pdf$"):
         imaging.open_pages(tmp_path / "none.pdf")
     jpg = tmp_path / "a.jpg"
     Image.new("L", (100, 140), 255).save(jpg)
@@ -665,5 +767,5 @@ def test_unreadable_page_and_locked_file(tmp_path, monkeypatch):
     monkeypatch.setattr(imaging, "open", denied, raising=False)  # PDF は open で開く
     monkeypatch.setattr(imaging.Image, "open", denied)
     for f in (good, jpg):
-        with pytest.raises(imaging.InputError, match="ほかのソフトが使っているか"):
+        with raises_input_error("ほかのソフトが使っているか"):
             imaging.open_pages(f)

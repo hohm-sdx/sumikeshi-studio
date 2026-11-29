@@ -5,7 +5,7 @@
 import sys
 from pathlib import Path
 
-from sumikeshi_studio import APP_NAME, __version__, i18n, version
+from sumikeshi_studio import __version__, texts, version
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,12 +40,10 @@ def test_setup_removes_other_language_shortcut():
     pythonw.exe を -I を付けて起動する（ショートカットを作る Windows の部品はこの環境で動かせないので、書いてあることだけを
     確かめる。動きは Windows で確かめる）"""
     text = read(ROOT / "windows" / "scripts" / "install.ps1")
-    # 名前は Windows の表示の言語で決め（APP_NAME か、その英語の名前）、もう一方の言語の名前を消す
-    i18n.set_language(i18n.EN)
-    english = i18n.tr(APP_NAME)
-    i18n.set_language(i18n.JA)
-    assert f'$AppName = WinMsg "{APP_NAME}" "{english}"' in text
-    assert f'$AppNames = @("{APP_NAME}", "{english}")' in text
+    # 名前は Windows の表示の言語で決め（ツールの名前の日本語か英語）、もう一方の言語の名前を消す
+    japanese, english = texts.Common.APP_NAME.ja, texts.Common.APP_NAME.en
+    assert f'$AppName = WinMsg "{japanese}" "{english}"' in text
+    assert f'$AppNames = @("{japanese}", "{english}")' in text
     assert "foreach ($Name in $AppNames | Where-Object { $_ -ne $AppName }) {" in text
     assert '$Other = Join-Path $Folder "$Name.lnk"' in text
     assert (

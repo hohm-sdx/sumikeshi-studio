@@ -10,7 +10,7 @@ from pathlib import Path
 from . import datadir
 
 LOG_NAME = "worklog.csv"
-# 列の名前。exporttext.worklog_record も、この名前を使う
+# 列の名前。exportlog.worklog_record も、この名前を使う
 DATE = "Date/time"
 USER = "User"
 INPUT_FILE = "Input file"
@@ -68,7 +68,7 @@ def log_dir() -> Path:
 
 
 def append(record: dict) -> Path:
-    """作業ログ（CSV、Excel で開ける UTF-8 BOM 付き）に1行足し、ファイルの場所を返す"""
+    """作業ログ（CSV、UTF-8 BOM 付き）に1行足し、ファイルの場所を返す"""
     path = log_dir() / LOG_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and _header(path) != FIELDS:

@@ -31,7 +31,7 @@ from .formstore import (
     FormError,
     FormSpec,
 )
-from .i18n import tr
+from .texts import Forms
 
 ORB_FEATURES = 6000  # 位置合わせに使う特徴点の数
 MATCH_RATIO = 0.75  # 対応する特徴点の選び方（1番目と2番目に近い点の距離の比）
@@ -109,21 +109,11 @@ def read_template_image(spec: FormSpec) -> np.ndarray:
     path = spec.image_path()
     try:
         if path.stat().st_size > MAX_IMAGE_BYTES:  # 大きすぎる画像は読まない
-            raise FormError(
-                tr(
-                    "様式「{name}」の見本の画像が大きすぎます。（{path}）",
-                    name=spec.name,
-                    path=path,
-                )
-            )
+            raise FormError(Forms.TEMPLATE_IMAGE_TOO_LARGE(name=spec.name, path=path))
         raw = path.read_bytes()
     except OSError as e:
         raise FormError(
-            tr(
-                "様式「{name}」の見本の画像を読めません。（{path}）",
-                name=spec.name,
-                path=path,
-            )
+            Forms.TEMPLATE_IMAGE_UNREADABLE(name=spec.name, path=path)
         ) from e
     image = None
     try:
@@ -133,13 +123,7 @@ def read_template_image(spec: FormSpec) -> np.ndarray:
     else:
         image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_GRAYSCALE)
     if image is None:
-        raise FormError(
-            tr(
-                "様式「{name}」の見本の画像を、画像として読めません。（{path}）",
-                name=spec.name,
-                path=path,
-            )
-        )
+        raise FormError(Forms.TEMPLATE_IMAGE_NOT_IMAGE(name=spec.name, path=path))
     return image
 
 

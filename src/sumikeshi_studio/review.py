@@ -5,16 +5,18 @@
 画面の部品（PySide6）を使わないため、画面を起動せずにテストできる。
 確認画面は起動してすぐにこのモジュールを使うため、重いライブラリを読み込むモジュール
 （imaging・pipeline）は、型の注釈と、使う関数の中でだけ読み込む（画面を先に出すため）。
-画面に出す文とボタンの条件は reviewtext.py、出力の計画と、出力の前後の文・作業ログの1行は exporttext.py にある。
+画面に出す文とボタンの条件は reviewpresenter.py、出力の計画と、出力の前後の文・作業ログの1行は exportpresenter.py にある。
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
 
 from . import boxes, folders, formstore, ocr
-from .i18n import tr
+from .message import Join, Msg
+from .texts import Open
 
 if TYPE_CHECKING:
     from . import imaging, pipeline
@@ -29,13 +31,32 @@ def with_result_dpi(source, result):
     return replace(source, dpi=result.dpi)
 
 
+class FailureKind(StrEnum):
+    """ページの解析とファイルの出力の失敗の種類（失敗を見分けるときは、文でなく種類で見分ける）"""
+
+    CRASHED = "crashed"  # 解析のプロセスが途中で終わった
+    NOT_STARTED = "not_started"  # 解析のプロセスを起動できなかった（出力の途中で起動し直せないとき）
+    INPUT = "input"  # 入力のファイルを読めない（imaging.InputError）
+    FORM = "form"  # 様式の見本の画像を読めない（formstore.FormError）
+    EXPORT = "export"  # 出力できない（export.ExportError：入力ファイルが変わった、置き換えられない、など）
+    OTHER = "other"  # そのほかの失敗（文を持つ例外の文か、想定外の例外の汎用の文）
+
+
+@dataclass(frozen=True)
+class Failure:
+    """ページの解析かファイルの出力の失敗。text は画面とコマンドラインに出す文（文の型。表示するときに文にする）"""
+
+    kind: FailureKind
+    text: Msg | Join
+
+
 @dataclass(eq=False)
 class PageState:
     source: imaging.SourcePage
     doc: Document
     number: int  # ファイルの中のページ番号（0始まり）
     result: pipeline.PageResult | None = None
-    error: str = ""
+    failure: Failure | None = None  # 解析の失敗（処理できないページ）
     viewed: bool = False
     # 画面で削除した（墨消しPDFに入れない。元のファイルは変えない）。解析は止めず、
     # 結果も受け取る（削除を取り消したときに使うため）
@@ -44,6 +65,11 @@ class PageState:
     @property
     def ready(self) -> bool:
         return self.result is not None
+
+    @property
+    def error(self) -> Msg | Join | None:
+        """処理できないページの理由の文（処理できないページでなければ None）"""
+        return self.failure.text if self.failure is not None else None
 
 
 @dataclass(eq=False)
@@ -80,7 +106,7 @@ class Document:
 
         処理できないページを削除すれば、残りのページを墨消しして出力できる。
         """
-        return any(st.error for st in self.kept)
+        return any(st.error is not None for st in self.kept)
 
     @property
     def all_deleted(self) -> bool:
@@ -104,20 +130,13 @@ def open_document(
     return doc
 
 
-# 開けるファイルが1つもなかったときの文
-NO_FILES_TEXT = "開ける PDF・画像のファイルがありませんでした。"
-# 墨消し済みのPDF を除いたときの文（画面下のラベルと、メッセージに添える文）
-SKIPPED_TEXT = "墨消し済みのPDFを{count}件除きました"
-SKIPPED_NOTE = "墨消し済みのPDFを{count}件除きました。"
-
-
 @dataclass
 class Opened:
     """開いた結果"""
 
     docs: list[Document] = field(default_factory=list)
     # 開けなかったファイルとフォルダの理由
-    failed: list[str] = field(default_factory=list)
+    failed: list[Msg | str] = field(default_factory=list)
     # 除いた墨消し済みのPDF（folders.Inputs.skipped）
     skipped: list[str] = field(default_factory=list)
 
@@ -145,10 +164,10 @@ def open_inputs(
             # 開いたときの大きさと更新日時。出力のときに照合する
             stamp = imaging.file_stamp(path)
         except imaging.InputError as e:
-            opened.failed.append(_with_label(str(e), found))
+            opened.failed.append(_with_label(e.text, found))
             continue
         except OSError:
-            opened.failed.append(tr("ファイルを読めません: {name}", name=found.label))
+            opened.failed.append(Open.FILE_UNREADABLE(name=found.label))
             continue
         finally:
             progress(i + 1, total)
@@ -166,11 +185,11 @@ def open_inputs(
     return None if cancelled() else opened
 
 
-def _with_label(text: str, found: folders.Found) -> str:
-    """開けなかった理由の文の、ファイルの名前を相対パスにする。imaging の文は、どれも「…: {name}」で終わる"""
-    name = found.path.name
-    if found.label != name and text.endswith(f": {name}"):
-        return text[: -len(name)] + found.label
+def _with_label(text: Msg | Join, found: folders.Found) -> Msg | Join:
+    """開けなかった理由の文の、ファイルの名前（値 name）を相対パスにする（開いたフォルダからの相対パスで示すため）"""
+    values = dict(text.values) if isinstance(text, Msg) else {}
+    if values.get("name") == found.path.name and found.label != found.path.name:
+        return text(**{**values, "name": found.label})
     return text
 
 
@@ -181,44 +200,6 @@ def open_documents(
     opened = open_inputs(folders.collect(paths, depth), engine, engine_label)
     assert opened is not None  # 取り消さない
     return opened
-
-
-def skipped_note(skipped: Sequence[str]) -> str:
-    """除いた墨消し済みのPDFがあったことを、メッセージに添える文（なければ空）"""
-    return tr(SKIPPED_NOTE, count=len(skipped)) if skipped else ""
-
-
-def open_failure_text(
-    failed: list[str], opened: bool, skipped: Sequence[str] = ()
-) -> str:
-    """開けなかったファイルがあったときの文。opened は、ほかに開いたファイルがあるか。除いた墨消し済みのPDFがあれば、
-    その件数を添える"""
-    if opened:
-        head = tr("次のファイルは開けませんでした。ほかのファイルは開きます。")
-    else:
-        head = tr("次のファイルは開けませんでした。")
-    text = "\n".join([head, *failed])
-    return f"{text}\n\n{skipped_note(skipped)}" if skipped else text
-
-
-def no_files_text(skipped: Sequence[str] = ()) -> str:
-    """開けるファイルが1つもなかったときの文。除いた墨消し済みのPDFがあれば、その件数を添える"""
-    return "\n".join(filter(None, [tr(NO_FILES_TEXT), skipped_note(skipped)]))
-
-
-def skipped_tip(skipped: Sequence[str]) -> str:
-    """除いた墨消し済みのPDFの、マウスを重ねたときの説明。相対パスは folders.SKIPPED_SHOWN 件まで並べる"""
-    shown = skipped[: folders.SKIPPED_SHOWN]
-    lines = [
-        tr(
-            "名前の末尾が「_redacted」か「_redacted_数字」のファイルは、墨消し済みのPDFとみなして"
-            "開きません（「ファイルを開く」で選べば開けます）。"
-        ),
-        *shown,
-    ]
-    if rest := len(skipped) - len(shown):
-        lines.append(tr("ほか {count}件", count=rest))
-    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- 数え方
@@ -254,7 +235,7 @@ def no_mask(st: PageState) -> bool:
     return (
         st.result is not None
         and not st.deleted
-        and not st.error
+        and st.error is None
         and not any(b.active for b in st.result.boxes)
     )
 
@@ -264,45 +245,52 @@ def no_mask_pages(doc: Document) -> list[int]:
     return [st.number + 1 for st in doc.pages if no_mask(st)]
 
 
-NO_MASK = (
-    "墨消しなし"  # ラベルの文（注意の色。⚠ は要確認と向きに使っているので付けない）
-)
+# 1ページの種類（確かめるべきページ）。墨消しの画面の一覧のラベル（reviewpresenter.page_parts）と、コマンドラインの
+# 確かめるべきページ（cliflow.check_pages）と、作業ログの列が、同じ決め方を使うように、ここにだけ書く
+
+
+def needs_review(st: PageState) -> bool:
+    """画面で確かめてほしいこと（解析の結果の注記）のある、削除していないページ（画面の「⚠ 要確認」）"""
+    return not st.deleted and st.result is not None and bool(st.result.notes)
+
+
+def orientation_unsure(st: PageState) -> bool:
+    """向きを確かめてほしい、削除していないページ（画面の「⚠ 向き」）"""
+    return (
+        not st.deleted and st.result is not None and not st.result.orientation_confident
+    )
+
+
+def form_unknown(st: PageState) -> bool:
+    """どの様式とも位置合わせできなかった、削除していないページ（様式不明）"""
+    return (
+        not st.deleted and st.result is not None and st.result.form == formstore.UNKNOWN
+    )
+
+
+def not_processed(st: PageState) -> bool:
+    """処理できない（解析が失敗した）、削除していないページ（画面の「✕ 処理できません」）"""
+    return not st.deleted and st.error is not None
 
 
 def review_pages(pages: list[PageState]) -> list[int]:
     """画面で確かめてほしいことのあるページ（1始まり）。削除したページは除く"""
-    return [
-        st.number + 1
-        for st in pages
-        if not st.deleted and st.result is not None and st.result.note
-    ]
+    return [st.number + 1 for st in pages if needs_review(st)]
 
 
 def orientation_pages(pages: list[PageState]) -> list[int]:
     """向きを確かめてほしいページ（1始まり。画面の「⚠ 向き」）。削除したページは除く"""
-    return [
-        st.number + 1
-        for st in pages
-        if not st.deleted
-        and st.result is not None
-        and not st.result.orientation_confident
-    ]
+    return [st.number + 1 for st in pages if orientation_unsure(st)]
 
 
 def unknown_pages(pages: list[PageState]) -> list[int]:
     """どの様式とも位置合わせできなかったページ（1始まり。様式不明）。削除したページは除く"""
-    return [
-        st.number + 1
-        for st in pages
-        if not st.deleted
-        and st.result is not None
-        and st.result.form == formstore.UNKNOWN
-    ]
+    return [st.number + 1 for st in pages if form_unknown(st)]
 
 
 def failed_pages(doc: Document) -> list[int]:
     """処理できないページ（1始まり。解析が失敗したページ）。削除したページは除く"""
-    return [st.number + 1 for st in doc.kept if st.error]
+    return [st.number + 1 for st in doc.pages if not_processed(st)]
 
 
 def export_targets(docs: list[Document]) -> list[Document]:

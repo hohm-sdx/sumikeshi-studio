@@ -30,34 +30,27 @@ from PySide6.QtWidgets import (
 )
 
 from . import (
-    APP_NAME,
     analysis,
     filetypes,
     formeditor,
     formlist,
-    formstext,
-    uitext,
+    formspresenter,
+    texts,
     widgets,
 )
-from .formstext import replace_text, similar_text
+from .backend import Session
+from .formspresenter import replace_text, similar_text
 from .formstore import FormSpec
-from .i18n import tr
+from .i18n import render
+from .message import Msg
 from .pageview import PageView, zoom_bar
-from .prefs import remember_geometry, restore_geometry
+from .prefs import FORMS_WINDOW_GEOMETRY_KEY, remember_geometry, restore_geometry
 from .review import PageState
-from .session import Session
 
-TITLE = "様式の編集"
 SOURCE_FILE = "file"
 SOURCE_CLIPBOARD = "clipboard"
-NO_CLIPBOARD_IMAGE = "クリップボードに画像がありません。用紙の画像をコピーしてから、もう一度貼り付けてください。"
-GEOMETRY_KEY = "windows/forms_window"  # この画面の大きさと最大化の状態
 REGISTER = "register"
 REPLACE = "replace"
-PICK_TITLES = {
-    REGISTER: "様式にする用紙の PDF・画像を選んでください",
-    REPLACE: "新しい用紙の PDF・画像を選んでください",
-}
 # 登録を始めるときに、見本に類似した様式があったときの答え
 OPEN_SIMILAR = "open"
 CONTINUE = "continue"
@@ -68,21 +61,17 @@ def choose_source(parent: QWidget, operation: str) -> str | None:
     box = QMessageBox(parent)
     # 自動の確認で見分けるための、言語によらない名前（launcher.py の起動の画面と同じ決まり）
     box.setObjectName("source_choice")
-    box.setWindowTitle(tr(TITLE))
-    box.setText(
-        tr(
-            "様式にする用紙を、どこから開きますか？"
-            if operation == REGISTER
-            else "新しい用紙を、どこから開きますか？"
-        )
-    )
+    box.setWindowTitle(render(texts.Forms.WINDOW_TITLE))
+    box.setText(render(formspresenter.source_question(operation == REGISTER)))
     file_button = box.addButton(
-        tr("PDF・画像のファイルを選ぶ"), QMessageBox.ButtonRole.AcceptRole
+        render(texts.Forms.FILE_BUTTON), QMessageBox.ButtonRole.AcceptRole
     )
     paste_button = box.addButton(
-        tr("クリップボードの画像を貼り付ける"), QMessageBox.ButtonRole.AcceptRole
+        render(texts.Forms.PASTE_BUTTON), QMessageBox.ButtonRole.AcceptRole
     )
-    cancel_button = box.addButton(tr("やめる"), QMessageBox.ButtonRole.RejectRole)
+    cancel_button = box.addButton(
+        render(texts.Common.CANCEL), QMessageBox.ButtonRole.RejectRole
+    )
     file_button.setObjectName("source_file")
     paste_button.setObjectName("source_clipboard")
     cancel_button.setObjectName("source_cancel")
@@ -101,16 +90,18 @@ def similar_choice(parent: QWidget, similar: tuple[FormSpec, ...]) -> str | None
     box = QMessageBox(parent)
     box.setObjectName("similar_choice")
     box.setIcon(QMessageBox.Icon.Question)
-    box.setWindowTitle(tr(TITLE))
-    box.setText(similar_text(similar))
+    box.setWindowTitle(render(texts.Forms.WINDOW_TITLE))
+    box.setText(render(similar_text(similar)))
     open_button = box.addButton(
-        tr("様式『{name}』を開く", name=similar[0].name),
+        render(formspresenter.open_similar_text(similar[0])),
         QMessageBox.ButtonRole.AcceptRole,
     )
     continue_button = box.addButton(
-        tr("新しい様式として登録を続ける"), QMessageBox.ButtonRole.AcceptRole
+        render(texts.Forms.CONTINUE_REGISTER), QMessageBox.ButtonRole.AcceptRole
     )
-    cancel_button = box.addButton(tr("やめる"), QMessageBox.ButtonRole.RejectRole)
+    cancel_button = box.addButton(
+        render(texts.Common.CANCEL), QMessageBox.ButtonRole.RejectRole
+    )
     open_button.setObjectName("open_similar")
     continue_button.setObjectName("continue_register")
     cancel_button.setObjectName("cancel_register")
@@ -144,12 +135,28 @@ class FormsWindow(QMainWindow):
 
     def __init__(self, session: Session):
         super().__init__()
-        self.setWindowTitle(f"{tr(TITLE)} - {tr(APP_NAME)}")
+        self.setWindowTitle(
+            f"{render(texts.Forms.WINDOW_TITLE)} - {render(texts.Common.APP_NAME)}"
+        )
         self.resize(1500, 900)
-        restore_geometry(self, GEOMETRY_KEY)
+        restore_geometry(self, FORMS_WINDOW_GEOMETRY_KEY)
         # 閉じたら Qt の部品ごと消す（ボタンの処理が画面を参照しているので、消さないと、閉じた画面と用紙の画像が
         # 残る）
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        # 部品を作る順は、Tab キーの順になるので変えない
+        self._init_state(session)
+        self._build_widgets(session)
+        self._build_layout()
+        self._build_paste_action()
+        self._name_widgets()
+        self.view.show_page(
+            None,
+            render(texts.Forms.PICK_EMPTY),
+        )
+        self.update_state()
+
+    def _init_state(self, session: Session) -> None:
+        """開いた用紙のページと解析の結果、用紙を待っている操作"""
         self.session = session
         self.pages: list = []  # 開いた用紙のページ（imaging.SourcePage・MemoryPage）
         self.results: dict[int, object] = {}  # ページの番号 → 解析の結果
@@ -160,21 +167,27 @@ class FormsWindow(QMainWindow):
         self.pending_use = False  # 解析が終わったら、そのページを使う
         # 用紙を開くたびに増やす番号。前の用紙の解析の結果を、今の用紙の結果として使わない
         self.generation = 0
+
+    def _build_widgets(self, session: Session) -> None:
+        """様式の一覧、用紙の出どころ、ページの一覧と表示、ボタン、状態の文"""
         self.panel = formlist.FormListPanel(
             session, on_register=self.start_register, on_replace=self.start_replace
         )
-        self.source_label = QLabel(tr("用紙：まだ開いていません"))
+        self.source_label = QLabel(render(texts.Forms.NO_SOURCE))
         self.source_label.setWordWrap(True)
         self.page_list = QListWidget()
         self.page_list.currentRowChanged.connect(self.page_selected)
         self.view = PageView()
         self.view.edit_mode = True  # 表示だけ（範囲の操作は、範囲を描く画面で行う）
-        self.use_button = QPushButton(tr("このページを使う"))
+        self.use_button = QPushButton(render(texts.Forms.USE_PAGE))
         self.use_button.clicked.connect(self.use_page)
-        self.cancel_button = QPushButton(tr("やめる"))
+        self.cancel_button = QPushButton(render(texts.Common.CANCEL))
         self.cancel_button.clicked.connect(self.cancel_operation)
         self.status = QLabel()
         self.status.setWordWrap(True)
+
+    def _build_layout(self) -> None:
+        """部品の並べ方：左に様式の一覧、右に用紙（出どころ、ページの一覧と表示、状態の文とボタン）"""
         pages_row = QHBoxLayout()
         pages_row.addWidget(self.page_list, 1)
         view_column = QVBoxLayout()  # ページの表示と、その上の全体を表示・拡大・縮小
@@ -196,15 +209,18 @@ class FormsWindow(QMainWindow):
         splitter.addWidget(right_widget)
         splitter.setSizes([650, 850])
         self.setCentralWidget(splitter)
-        self.paste_action = QAction(
-            tr("クリップボードの画像から新しい様式を登録する"), self
-        )
+
+    def _build_paste_action(self) -> None:
+        """クリップボードの画像から新しい様式を登録する操作（Ctrl+V）"""
+        self.paste_action = QAction(render(texts.Forms.PASTE_ACTION), self)
         self.paste_action.setShortcut(QKeySequence.StandardKey.Paste)
         self.paste_action.triggered.connect(
             lambda: self.start_register(SOURCE_CLIPBOARD)
         )
         self.addAction(self.paste_action)
-        # 自動の確認で見分けるための、言語によらない名前（launcher.py の起動の画面と同じ決まり）
+
+    def _name_widgets(self) -> None:
+        """自動の確認で見分けるための、言語によらない名前（launcher.py の起動の画面と同じ決まり）"""
         for widget, name in (
             (self, "forms_window"),
             (self.source_label, "forms_source"),
@@ -215,14 +231,6 @@ class FormsWindow(QMainWindow):
             (self.status, "forms_window_status"),
         ):
             widget.setObjectName(name)
-        self.view.show_page(
-            None,
-            tr(
-                "「新しい様式を登録」「用紙を置き換える」で、用紙の PDF・画像のファイルを選ぶか、\n"
-                "クリップボードの画像を貼り付けてください（Ctrl+V でも貼り付けられます）"
-            ),
-        )
-        self.update_state()
 
     # 用紙を開く
 
@@ -238,8 +246,9 @@ class FormsWindow(QMainWindow):
         source = source or choose_source(self, operation)
         if source == SOURCE_FILE:
             with widgets.dialog():
+                title = render(formspresenter.pick_title(operation == REGISTER))
                 name, _ = QFileDialog.getOpenFileName(
-                    self, tr(PICK_TITLES[operation]), "", filetypes.file_filter()
+                    self, title, "", render(filetypes.file_filter())
                 )
             if not name:
                 return
@@ -248,36 +257,38 @@ class FormsWindow(QMainWindow):
             try:
                 pages = imaging.open_pages(Path(name))
             except imaging.InputError as e:
-                QMessageBox.warning(self, tr(TITLE), str(e))
+                QMessageBox.warning(
+                    self, render(texts.Forms.WINDOW_TITLE), render(e.text)
+                )
                 return
-            label = Path(name).name
+            label: Msg | str = Path(name).name
         elif source == SOURCE_CLIPBOARD:
             rgb = clipboard_rgb()
             if rgb is None:
-                QMessageBox.information(self, tr(TITLE), tr(NO_CLIPBOARD_IMAGE))
+                QMessageBox.information(
+                    self,
+                    render(texts.Forms.WINDOW_TITLE),
+                    render(texts.Forms.NO_CLIPBOARD_IMAGE),
+                )
                 return
             from . import imaging
 
             pages = [imaging.memory_page(rgb)]
-            label = tr(
-                "クリップボードの画像（{width}×{height}画素）",
-                width=rgb.shape[1],
-                height=rgb.shape[0],
-            )
+            label = formspresenter.clipboard_label(rgb.shape[1], rgb.shape[0])
         else:
             return
         self.operation = (operation, spec)
         self.show_source(pages, label)
 
-    def show_source(self, pages: list, label: str):
+    def show_source(self, pages: list, label: Msg | str):
         self.generation += 1
         self.pending_use = False
         self.pages, self.results = pages, {}
-        self.source_label.setText(tr("用紙：{name}", name=label))
+        self.source_label.setText(render(formspresenter.source_text(label)))
         self.page_list.blockSignals(True)
         self.page_list.clear()
-        for i in range(len(pages)):
-            self.page_list.addItem(tr(uitext.PAGE_NUMBER, number=i + 1))
+        for item in formspresenter.page_items(len(pages)):
+            self.page_list.addItem(render(item))
         self.page_list.blockSignals(False)
         self.page_list.setCurrentRow(0)  # 1ページ目を解析して表示する
         if len(pages) == 1:
@@ -299,7 +310,7 @@ class FormsWindow(QMainWindow):
         if self.analyzing is not None:
             return
         self.analyzing = row
-        self.view.show_page(None, uitext.ANALYZING)
+        self.view.show_page(None, render(texts.Common.ANALYZING))
         loaded = self.panel.loaded
         formset = tuple(loaded.forms) if loaded is not None and not loaded.error else ()
         self.session.analyzer.call(
@@ -322,14 +333,9 @@ class FormsWindow(QMainWindow):
             self.update_state()
             return
         if error is not None:
-            QMessageBox.warning(
-                self,
-                tr(TITLE),
-                tr("このページを解析できませんでした。{error}", error=error),
-            )
-            self.view.show_page(
-                None, tr("このページを解析できませんでした。\n{error}", error=error)
-            )
+            message, shown = formspresenter.analysis_failed_texts(error)
+            QMessageBox.warning(self, render(texts.Forms.WINDOW_TITLE), render(message))
+            self.view.show_page(None, render(shown))
             self.update_state()
             return
         self.results[row] = result
@@ -384,11 +390,11 @@ class FormsWindow(QMainWindow):
                 and ids[0] != spec.id
                 and not widgets.confirm(
                     self,
-                    tr(TITLE),
-                    replace_text(spec, similar[0]),
+                    render(texts.Forms.WINDOW_TITLE),
+                    render(replace_text(spec, similar[0])),
                     "",
-                    tr("置き換える"),
-                    tr("やめる"),
+                    render(texts.Forms.REPLACE),
+                    render(texts.Common.CANCEL),
                 )
             ):
                 self.update_state()
@@ -405,11 +411,10 @@ class FormsWindow(QMainWindow):
         self.use_button.setEnabled(waiting and self.page_list.currentRow() >= 0)
         self.cancel_button.setEnabled(waiting)
         registering = self.operation[0] == REGISTER if waiting else None
-        self.status.setText(
-            formstext.pick_page_status(
-                self.analyzing is not None, registering, len(self.pages)
-            )
+        status = formspresenter.pick_page_status(
+            self.analyzing is not None, registering, len(self.pages)
         )
+        self.status.setText(render(status) if status is not None else "")
 
     def busy(self) -> bool:
         """閉じられない：様式を読み書きしている・ページを解析している途中。裏の処理（session.background）の
@@ -426,7 +431,7 @@ class FormsWindow(QMainWindow):
         if self.busy():
             event.ignore()
             return
-        remember_geometry(self, GEOMETRY_KEY)
+        remember_geometry(self, FORMS_WINDOW_GEOMETRY_KEY)
         # 開いた用紙とその画像（クリップボードから貼り付けた画像を含む）を手放す
         self.pages, self.results, self.operation = [], {}, None
         self.view.show_page(None)

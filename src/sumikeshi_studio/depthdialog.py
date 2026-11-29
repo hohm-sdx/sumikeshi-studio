@@ -17,8 +17,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_NAME, folders, reviewtext, widgets
-from .i18n import tr
+from . import folders, reviewpresenter, texts, widgets
+from .i18n import render
 
 REFRESH_MS = 100  # 数えた結果を読む間隔（ミリ秒）
 
@@ -31,15 +31,15 @@ class DepthDialog(QDialog):
         self.selection = selection
         # 自動の確認で見分けるための、言語によらない名前（launcher.py の起動の画面と同じ決まり）
         self.setObjectName("depth_dialog")
-        self.setWindowTitle(tr(APP_NAME))
+        self.setWindowTitle(render(texts.Common.APP_NAME))
         layout = QVBoxLayout(self)
-        question = QLabel(tr(reviewtext.DEPTH_QUESTION))
+        question = QLabel(render(texts.Review.DEPTH_QUESTION))
         question.setObjectName("depth_question")
         question.setWordWrap(True)
         layout.addWidget(question)
         self.group = QButtonGroup(self)
         self.buttons: list[QRadioButton] = []
-        for i, (depth, _label) in enumerate(reviewtext.DEPTH_CHOICES):
+        for i, (depth, _label) in enumerate(reviewpresenter.DEPTH_CHOICES):
             button = QRadioButton()
             button.setObjectName("depth_all" if depth is None else f"depth_{depth}")
             self.group.addButton(button, i)
@@ -48,11 +48,13 @@ class DepthDialog(QDialog):
         self.buttons[0].setChecked(True)
         box = QDialogButtonBox()
         self.open_button = widgets.make_primary(
-            box.addButton(tr("開く"), QDialogButtonBox.ButtonRole.AcceptRole)
+            box.addButton(
+                render(texts.Common.OPEN), QDialogButtonBox.ButtonRole.AcceptRole
+            )
         )
         self.open_button.setObjectName("depth_open")
         self.cancel_button = box.addButton(
-            tr("やめる"), QDialogButtonBox.ButtonRole.RejectRole
+            render(texts.Common.CANCEL), QDialogButtonBox.ButtonRole.RejectRole
         )
         self.cancel_button.setObjectName("depth_cancel")
         box.accepted.connect(self.accept)
@@ -66,14 +68,14 @@ class DepthDialog(QDialog):
     def refresh(self) -> None:
         """数えた結果を選択肢の文に入れる。数え終わるか、上限で止めたら、読むのをやめる"""
         counts = self.selection.counts
-        for button, (depth, label) in zip(self.buttons, reviewtext.DEPTH_CHOICES):
-            button.setText(reviewtext.depth_text(label, counts, depth))
+        for button, (depth, label) in zip(self.buttons, reviewpresenter.DEPTH_CHOICES):
+            button.setText(render(reviewpresenter.depth_text(label, counts, depth)))
         if counts.complete or counts.stopped:
             self.timer.stop()
 
     def depth(self) -> int | None:
         """選んだ深さ（None はすべて）"""
-        return reviewtext.DEPTH_CHOICES[self.group.checkedId()][0]
+        return reviewpresenter.DEPTH_CHOICES[self.group.checkedId()][0]
 
 
 def choose_depth(

@@ -25,7 +25,6 @@
 import bisect
 import functools
 import math
-import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -33,7 +32,7 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
-from . import align, frames, paper, rulings
+from . import align, crashlog, frames, paper, rulings
 from .formstore import (
     LINE_MATCH_MAX,
     LINE_MATCH_MIN,
@@ -279,7 +278,8 @@ def _desc_matrix(T, P, at_t: float, at_p: float, scale_t: float, scale_p: float)
 def _align(
     T, P, desc: np.ndarray, ft: np.ndarray, across: float, force: int | None = None
 ):
-    """align_lines の本体。desc は _desc_matrix、ft は見本の線の位置を写像で移した位置。force は、必ずどれかの
+    """見本の線 T とページの線 P を、動的計画法で、順番を保って対応させる（align_lines の本体）。desc は
+    _desc_matrix、ft は見本の線の位置を写像で移した位置。force は、必ずどれかの
     ページの線に対応させる見本の線の番号（その線の組の重みから FORCE を引いて求め、重みの合計には足し戻す）
 
     1つ前の対応に使えるページの線は、SKIP_P + 1 本前までなので、ページの線ごとにその本数の帯だけを持つ（ページの
@@ -820,9 +820,9 @@ def _placed(gray: np.ndarray, spec: FormSpec, pm: Model, match: Match) -> Varian
                 missing, found_pairs = frame.missing, frame.found
                 if over:
                     crossed.append(f.name)
-            except Exception:  # noqa: BLE001  1つの欄の失敗で、ページ全体を失敗にしない
+            except Exception as e:  # noqa: BLE001  1つの欄の失敗で、ページ全体を失敗にしない
                 # 置いた位置のまま、確かでない欄にする（見本と位置合わせしたページの欄と同じ扱い）
-                traceback.print_exc()
+                crashlog.report_unexpected(e)
                 missing = True
             if missing:
                 unframed.append(f.name)

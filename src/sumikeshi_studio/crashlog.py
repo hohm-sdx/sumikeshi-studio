@@ -24,7 +24,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import version
-from .i18n import tr
+from .message import Msg, TextError
+from .texts import Start
 from .worklog import log_dir
 
 # ファイルとフォルダの名前
@@ -192,6 +193,17 @@ def write_exception(title: str, exc_type, value, tb) -> None:
     write(f"---- {_now()} {title} (pid: {os.getpid()})\n{lines}")
 
 
+def report_unexpected(error: BaseException) -> None:
+    """受け取って処理を続ける例外のうち、想定外の例外（文を持たない例外）の経過を、エラーの出力に出す
+
+    文を持つ例外（TextError）は、ツールの利用者に理由の文を示せるので、記録に残さない。エラーの出力は、pythonw.exe で
+    動く画面のプロセスと解析のプロセスでは、記録のファイルに向いている（setup）。コマンドラインでは、コンソールに出る。
+    """
+    if isinstance(error, TextError):
+        return
+    traceback.print_exception(error)
+
+
 def _install_hooks() -> None:
     old_thread_hook = threading.excepthook
     old_unraisable = sys.unraisablehook
@@ -249,14 +261,9 @@ def install_qt_handler() -> None:
 # ---------------------------------------------------------------- 前回の異常終了
 
 
-def abnormal_text(path: Path) -> str:
-    """前回、閉じる操作をせずに終わったときに、起動のときに出す文（画面の言語の文）"""
-    return tr(
-        "前回の起動で、ツールが閉じる操作をしないまま終わりました（ウィンドウが急に消えた場合など）。\n"
-        "記録：{path}\n"
-        "この記録は、原因の調査に役立つ場合があります。",
-        path=path,
-    )
+def abnormal_text(path: Path) -> Msg:
+    """前回、閉じる操作をせずに終わったときに、起動のときに出す文"""
+    return Start.ABNORMAL_EXIT(path=path)
 
 
 def _running_dir() -> Path:
@@ -264,13 +271,77 @@ def _running_dir() -> Path:
 
 
 def _started_at(pid: int) -> float | None:
-    """動いているプロセス（pid）の起動の時刻。動いていなければ None"""
-    import psutil
+    """動いているプロセス（pid）の起動の時刻（1970年からの秒）。動いていないか、読めなければ None
+
+    psutil は使わない。画面のプロセスは、起動のときの部品の確認（nativecheck.check_at_start）より前にこれを呼ぶが、
+    psutil の部品は確認する部品の1つで、確認より前に読み込むと、止められたときに文を出せずに終わるため。
+    """
+    if sys.platform == "win32":
+        return _windows_started_at(pid)
+    return _proc_started_at(pid)
+
+
+# Windows のプロセスの時刻（FILETIME：1601年からの100ナノ秒）を、1970年からの秒にするための値
+FILETIME_TICKS = 10_000_000
+FILETIME_EPOCH = 11_644_473_600  # 1601年から1970年までの秒
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+STILL_ACTIVE = 259
+
+
+def _windows_started_at(pid: int) -> float | None:
+    import ctypes
+    from ctypes import wintypes
 
     try:
-        return psutil.Process(pid).create_time()
-    except psutil.Error, OSError:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [
+            ctypes.POINTER(wintypes.FILETIME)
+        ] * 4
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return None
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return None
+            # 終わったプロセスも、ほかのプロセスがハンドルを持っていれば開ける
+            if code.value != STILL_ACTIVE:
+                return None
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not kernel32.GetProcessTimes(handle, *map(ctypes.byref, times)):
+                return None
+            return filetime_seconds(times[0].dwHighDateTime, times[0].dwLowDateTime)
+        finally:
+            kernel32.CloseHandle(handle)
+    except OSError, AttributeError, ValueError:
         return None
+
+
+def filetime_seconds(high: int, low: int) -> float:
+    """Windows の時刻（FILETIME の上と下の32ビット）を、1970年からの秒にする"""
+    return ((high << 32) | low) / FILETIME_TICKS - FILETIME_EPOCH
+
+
+def _proc_started_at(pid: int) -> float | None:
+    """/proc（Linux）の値からの起動の時刻。/proc がなければ None"""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text("ascii", "replace")
+        # 2番目の値（実行ファイルの名前）は空白とかっこを含みうるので、最後の「)」の後から数える。その後の値の20番目
+        # （全体の22番目）が、起動の時刻（起動してからのクロックの刻み）
+        ticks = int(stat[stat.rindex(")") + 1 :].split()[19])
+        for line in Path("/proc/stat").read_text("ascii", "replace").splitlines():
+            if line.startswith("btime "):
+                return int(line.split()[1]) + ticks / os.sysconf("SC_CLK_TCK")
+    except OSError, ValueError, IndexError:
+        return None
+    return None
 
 
 def previous_abnormal() -> bool:

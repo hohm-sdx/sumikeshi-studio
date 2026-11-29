@@ -14,15 +14,15 @@ import json
 import os
 import re
 import shutil
-import traceback
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from . import formstore
+from . import crashlog, formstore, texts
 from .boxes import Box, Source
-from .i18n import tr
+from .message import Msg, TextError
+from .texts import Forms
 
 HISTORY_DIR = "history"  # 前の版と、削除した様式を移すフォルダ（様式のフォルダの中）
 CHANGE_LOG = "changes.csv"  # 様式の変更の記録
@@ -129,6 +129,10 @@ def lines_json(lines) -> dict:
     return {"h": [list(s) for s in h], "v": [list(s) for s in v]}
 
 
+class SaveError(TextError):
+    """様式を保存できなかった理由（画面に出す文を持つ）"""
+
+
 @dataclass(frozen=True)
 class Saved:
     """様式のフォルダにある、その様式の今の版（保存の直前に読み直し、編集を始めたときの版と比べる）"""
@@ -137,18 +141,12 @@ class Saved:
     updated_at: str = ""
     updated_by: str = ""
 
-    def conflict_text(self) -> str:
+    def conflict_text(self) -> Msg:
         """ほかの人が先に保存していたときの確認の文"""
         if self.revision < 0:
-            return tr(
-                "この様式のファイルが、ほかの人によって変えられています。上書きしますか？"
-            )
+            return Forms.CONFLICT_CHANGED
         when = self.updated_at.replace("T", " ")[:16]
-        return tr(
-            "{user}さんが（{when}）に保存しています。上書きしますか？",
-            user=self.updated_by,
-            when=when,
-        )
+        return Forms.CONFLICT_SAVED(user=self.updated_by, when=when)
 
 
 def saved_revision(folder: Path, form_id: str) -> Saved | None:
@@ -174,7 +172,7 @@ def save(
     png: bytes | None,
     operation: str,
     user: str | None = None,
-    warnings: list[str] | None = None,
+    warnings: list[Msg] | None = None,
 ) -> formstore.FormSpec:
     """spec を新しい版として様式のフォルダに保存し、保存したものを返す
 
@@ -194,36 +192,69 @@ def save(
     見本の罫線が、横か縦で formstore.MAX_LINES 本を超える様式は、罫線を持たない様式として保存する（読む側は、
     本数が上限を超える .json を、読めない様式にするため。ディザのスキャンなどで、罫線が数千本読まれることがある）。
     """
-    if spec.lines is not None and any(
-        len(part) > formstore.MAX_LINES for part in spec.lines
-    ):
-        spec = replace(spec, lines=None)
+    spec = _within_line_limit(spec)
     path = folder / f"{spec.id}.json"
     old_json = path.read_bytes() if path.exists() else None
     old = saved_revision(folder, spec.id)
     revision = max(
         spec.revision, old.revision if old else 0, _used_revision(folder, spec.id)
     )
-    if png is None:
-        src = spec.image_path()
-        if spec.folder and not src.exists():
-            # 編集を始めた後に、ほかの人が保存して、その版の画像が「history」に移っていた
-            src = Path(spec.folder) / HISTORY_DIR / spec.image
-        png = src.read_bytes()
-    revision, image_path = _write_new_image(folder, spec.id, revision, png)
+    revision, image_path = _write_new_image(
+        folder, spec.id, revision, _image_bytes(spec, png)
+    )
+    new = _new_revision(spec, folder, revision, image_path.name, user)
+    _replace_json(path, new, image_path)
+    _after_save(folder, new, old_json, operation, warnings)
+    return new
+
+
+def _within_line_limit(spec: formstore.FormSpec) -> formstore.FormSpec:
+    """見本の罫線が、横か縦で formstore.MAX_LINES 本を超えるなら、罫線を持たない様式にする"""
+    if spec.lines is not None and any(
+        len(part) > formstore.MAX_LINES for part in spec.lines
+    ):
+        return replace(spec, lines=None)
+    return spec
+
+
+def _image_bytes(spec: formstore.FormSpec, png: bytes | None) -> bytes:
+    """保存する型の画像。png が None なら、前の版の型の画像"""
+    if png is not None:
+        return png
+    src = spec.image_path()
+    if spec.folder and not src.exists():
+        # 編集を始めた後に、ほかの人が保存して、その版の画像が「history」に移っていた
+        src = Path(spec.folder) / HISTORY_DIR / spec.image
+    return src.read_bytes()
+
+
+def _new_revision(
+    spec: formstore.FormSpec,
+    folder: Path,
+    revision: int,
+    image: str,
+    user: str | None,
+) -> formstore.FormSpec:
+    """保存する新しい版の様式（版・型の画像の名前・保存の記録・フォーマットの番号・保存したツールのバージョン・
+    様式のフォルダを、新しい版のものにする）"""
     from .version import version_text
 
-    new = replace(
+    return replace(
         spec,
         revision=revision,
-        image=image_path.name,
+        image=image,
         updated_at=datetime.now().isoformat(timespec="seconds"),
         updated_by=user or getpass.getuser(),
         format=formstore.FORMAT,
         saved_with=version_text(),  # 保存したツールのバージョン（version.txt の作った日を含む）
         folder=str(folder),
     )
-    tmp = folder / f".{spec.id}.{uuid.uuid4().hex[:8]}.tmp"
+
+
+def _replace_json(path: Path, new: formstore.FormSpec, image_path: Path) -> None:
+    """new を .json に書く。一時的な名前で書いてから置き換える。失敗したら、一時的なファイルと、この保存で書いた
+    型の画像（image_path）を消して、例外を出す"""
+    tmp = path.parent / f".{path.stem}.{uuid.uuid4().hex[:8]}.tmp"
     try:
         tmp.write_text(
             json.dumps(to_json(new), ensure_ascii=False, indent=1), encoding="utf-8"
@@ -236,20 +267,30 @@ def save(
             except OSError:
                 pass
         raise
+
+
+def _after_save(
+    folder: Path,
+    new: formstore.FormSpec,
+    old_json: bytes | None,
+    operation: str,
+    warnings: list[Msg] | None,
+) -> None:
+    """.json を置き換えた後に、前の版（old_json。なければ None）を「history」に移し、変更の記録に1行足す。失敗は、
+    理由を warnings に足す"""
     if old_json is not None:
         _after_change(
             warnings,
-            "前の版を「history」に移せませんでした",
-            lambda: _keep_old(folder, spec.id, old_json, keep_image=image_path.name),
+            Forms.HISTORY_MOVE_FAILED,
+            lambda: _keep_old(folder, new.id, old_json, keep_image=new.image),
         )
     _after_change(
         warnings,
-        "様式の変更の記録（changes.csv）に書けませんでした",
+        Forms.CHANGE_LOG_FAILED,
         lambda: append_change(
-            folder, operation, new.name, revision, len(new.fields), new.updated_by
+            folder, operation, new.name, new.revision, len(new.fields), new.updated_by
         ),
     )
-    return new
 
 
 REVISION_FILE = re.compile(r"-r(\d+)(?:-\d+)?\.(?:json|png)")
@@ -289,25 +330,18 @@ def _write_new_image(
             path.unlink(missing_ok=True)
             raise
         return n, path
-    raise OSError(
-        tr(
-            "見本の画像の名前を決められませんでした（{name} など）",
-            name=f"{form_id}-r{revision + 1}.png",
-        )
-    )
+    raise SaveError(Forms.IMAGE_NAME_FAILED(name=f"{form_id}-r{revision + 1}.png"))
 
 
-def _after_change(warnings: list[str] | None, what: str, step) -> None:
-    """保存・削除が終わった後の処理（history に移す・変更の記録に書く）。失敗しても例外にせず、理由を warnings に足す"""
+def _after_change(warnings: list[Msg] | None, failed: Msg, step) -> None:
+    """保存・削除が終わった後の処理（history に移す・変更の記録に書く）。失敗しても例外にせず、理由を warnings に足す。
+    failed は、できなかったことの文（値 error に、ファイルの操作の失敗の理由（texts.file_error_reason）を入れる）"""
     try:
         step()
     except Exception as e:  # noqa: BLE001  保存そのものは終わっている
-        traceback.print_exc()
+        crashlog.report_unexpected(e)
         if warnings is not None:
-            # what は「〜できませんでした」までの文（画面の言語の文にしてから、理由を足す）
-            warnings.append(
-                tr("{what}（{error}）", what=tr(what), error=f"{type(e).__name__}: {e}")
-            )
+            warnings.append(failed(error=texts.file_error_reason(e)))
 
 
 def move_to_history(
@@ -315,7 +349,7 @@ def move_to_history(
     form_id: str,
     operation: str,
     user: str | None = None,
-    warnings: list[str] | None = None,
+    warnings: list[Msg] | None = None,
 ) -> None:
     """様式のファイル（.json と型の画像）を「history」に移す（削除する）
 
@@ -334,12 +368,12 @@ def move_to_history(
     if image:
         _after_change(
             warnings,
-            "見本の画像を「history」に移せませんでした",
+            Forms.IMAGE_HISTORY_FAILED,
             lambda: _move_image(folder, image),
         )
     _after_change(
         warnings,
-        "様式の変更の記録（changes.csv）に書けませんでした",
+        Forms.CHANGE_LOG_FAILED,
         lambda: append_change(
             folder,
             operation,
@@ -363,7 +397,8 @@ def _old_info(data: bytes) -> tuple[str, int | str, int | str, str]:
     fields = old.get("fields")
     name = old.get("name") if isinstance(old.get("name"), str) else ""
     image = old.get("image")
-    image = image if isinstance(image, str) and Path(image).name == image else ""
+    # 読む側が受け付ける名前だけを移す（受け付けない名前のファイルは、様式の画像として使われていないため）
+    image = image if formstore.image_name_ok(image) else ""
     return name, revision, len(fields) if isinstance(fields, list) else "", image
 
 
@@ -432,24 +467,19 @@ def copy_forms(src: Path, dst: Path) -> list[str]:
 
 
 def _image_name(data: bytes) -> str | None:
-    """様式の .json のバイト列から、見本の画像のファイル名を読む。読めなければ None"""
+    """様式の .json のバイト列から、見本の画像のファイル名を読む。読めないときと、受け付けない名前のとき
+    （formstore.image_name_ok。読む側も、読めない様式にする）は None"""
     try:
         image = json.loads(data.decode("utf-8-sig")).get("image")
     except UnicodeDecodeError, ValueError, AttributeError, RecursionError:
         return None
-    if (
-        isinstance(image, str)
-        and image not in ("", ".", "..")
-        and Path(image).name == image
-    ):
-        return image
-    return None
+    return image if formstore.image_name_ok(image) else None
 
 
 def append_change(
     folder: Path, operation: str, name: str, revision, fields, user: str
 ) -> None:
-    """様式の変更の記録（CSV、Excel で開ける UTF-8 BOM 付き）に1行足す"""
+    """様式の変更の記録（CSV、UTF-8 BOM 付き）に1行足す"""
     path = folder / CHANGE_LOG
     new = not path.exists()
     with path.open("a", newline="", encoding="utf-8-sig" if new else "utf-8") as f:

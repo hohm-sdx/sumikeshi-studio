@@ -16,7 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
 from . import filetypes
-from .i18n import tr
+from .message import Msg
+from .texts import Open
 
 # 出力したPDFの名前の末尾
 OUTPUT_MARK = "_redacted"
@@ -211,7 +212,7 @@ class Inputs:
 
     files: list[Found] = field(default_factory=list)
     # 開けなかったフォルダの理由（画面に出す文）
-    errors: list[str] = field(default_factory=list)
+    errors: list[Msg] = field(default_factory=list)
     # 除いた墨消し済みのPDFの、開いたフォルダからの相対パス（2つ以上のフォルダを開いたときは、先頭にフォルダの名前）
     skipped: list[str] = field(default_factory=list)
 
@@ -351,12 +352,9 @@ class Selection:
                     PurePath(self.names[key]) / folder.rel if multiple else folder.rel
                 )
                 if folder.error:
+                    name = str(shown) if folder.depth else p.name
                     out.errors.append(
-                        tr(
-                            "フォルダを読めません（{error}）: {name}",
-                            error=folder.error,
-                            name=str(shown) if folder.depth else p.name,
-                        )
+                        Open.FOLDER_UNREADABLE(error=folder.error, name=name)
                     )
                 base = key / folder.rel
                 for name in folder.files:

@@ -7,8 +7,10 @@ import json
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
+from conftest import shown
 from userforms import (
     bundled,
     bundled_forms,
@@ -18,7 +20,7 @@ from userforms import (
     write_png,
 )
 
-from sumikeshi_studio import __version__, formsave, formstore, i18n
+from sumikeshi_studio import __version__, formsave, formstore, i18n, texts
 from sumikeshi_studio.formstore import FolderChoice
 
 
@@ -88,11 +90,12 @@ def test_folder_is_chosen_on_launcher_or_default(tmp_path, monkeypatch):
         default, formstore.ORIGIN_DEFAULT
     )
     loaded = formstore.load(formstore.choose_folder(""))
-    assert default.is_dir() and loaded.error == "" and loaded.folder == default
-    assert loaded.summary_text() == "様式：使う0"
+    assert default.is_dir() and shown(loaded.error) == "" and loaded.folder == default
     chosen = formstore.choose_folder(str(tmp_path / "共有"))
     assert chosen == FolderChoice(tmp_path / "共有", formstore.ORIGIN_USER)
-    assert formstore.load(chosen).error.startswith("様式のフォルダを読めないため")
+    assert shown(formstore.load(chosen).error).startswith(
+        "様式のフォルダを読めないため"
+    )
     assert not (tmp_path / "共有").exists()
 
 
@@ -106,7 +109,7 @@ def test_forms_are_used_in_name_order(tmp_path):
         "{}", encoding="utf-8"
     )  # 様式でないファイルは読まない
     loaded = load(tmp_path)
-    assert loaded.blocking_text() == "" and loaded.problems == []
+    assert shown(loaded.blocking_text()) == "" and loaded.problems == []
     # 「住」U+4F4F・「保」U+4FDD・「医」U+533B・「基」U+57FA・「扶」U+6276 の順
     assert [(f.id, len(f.fields)) for f in loaded.active] == [
         ("u-bbbb", 1),
@@ -115,12 +118,12 @@ def test_forms_are_used_in_name_order(tmp_path):
         ("nta-kihai-r8", 4),
         ("nta-fuyou-r9", 3),
     ]
-    assert loaded.summary_text() == "様式：使う5"
     user, fuyou = loaded.active[0], loaded.active[4]
     assert fuyou.log_label() == "扶養控除等申告書 (revision 2)"
     assert user.log_label() == "住宅借入金等特別控除申告書 (revision 1)"
     assert (
-        user.detail_label() == "住宅借入金等特別控除申告書（第1版、2026-11-07 yamada）"
+        shown(user.detail_label())
+        == "住宅借入金等特別控除申告書（第1版、2026-11-07 yamada）"
     )
     assert user.image_path() == tmp_path / "u-bbbb-r1.png"
 
@@ -133,17 +136,65 @@ def test_forms_not_used_on_this_terminal_are_left_out(tmp_path):
     write_form(tmp_path, "u-cccc", "読めない様式", copy_image=False)
     off = {"nta-hoken-r8", "u-cccc", "u-gone"}  # なくなった様式の識別子は無視する
     loaded = formstore.load(FolderChoice(tmp_path, formstore.ORIGIN_USER), off)
-    assert loaded.blocking_text() == ""
+    assert shown(loaded.blocking_text()) == ""
     assert [f.id for f in loaded.active] == ["u-aaaa", "nta-kihai-r8", "nta-fuyou-r9"]
     assert loaded.off_names() == ["保険料控除申告書", "読めない様式"]
-    assert loaded.summary_text() == "様式：使う3・この PC で使わない2"
     # 使う様式が読めなければ、開かない
-    assert load(tmp_path).blocking_text().startswith("次の様式を読めないため")
+    assert shown(load(tmp_path).blocking_text()).startswith("次の様式を読めないため")
+
+
+def test_template_image_name_is_png_file_name(tmp_path):
+    """見本の画像のファイル名は、フォルダを含まないファイル名で、拡張子が .png（大文字と小文字は区別しない）なら受け付け、
+    ほかの名前の様式は読めない様式にする。フォルダを含むかは Windows の書き方で見る（\\ とドライブも、フォルダを
+    含むとみなす）。拡張子のない Windows の特別な名前（CON など）を開くと、入力を待って止まるおそれがあるため"""
+    for image in ("見本.png", "X.PNG", "u-good-r3.png"):
+        folder = tmp_path / f"ok_{len(list(tmp_path.iterdir()))}"
+        folder.mkdir()
+        write_form(folder, "u-good", "受け付ける名前の様式", image=image)
+        assert [s.image for s in load(folder).active] == [image], image
+    for image in (
+        "CON",
+        "a/b.png",
+        "a\\b.png",
+        "C:x.png",
+        "CON:.png",  # Windows では、「:」の後ろは代替データストリームの名前になる
+        "ab:c.png",
+        "x.jpg",
+        "x.png.",
+        "",
+        3,
+        None,
+    ):
+        folder = tmp_path / f"ng_{len(list(tmp_path.iterdir()))}"
+        folder.mkdir()
+        write_form(folder, "u-bad", "受け付けない名前の様式", image="u-bad-r1.png")
+        json_path = folder / "u-bad.json"
+        data = json.loads(json_path.read_text("utf-8"))
+        data["image"] = image
+        json_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        reasons = {p.file: shown(p.reason) for p in load(folder).problems}
+        assert reasons == {
+            "u-bad.json": "見本の画像のファイル名（image）が正しくありません"
+        }, image
+    assert all(formstore.image_name_ok(s.image) for s in bundled_forms())
+
+
+def test_old_image_is_moved_to_history_only_when_name_is_accepted():
+    """前の版の画像を history に移すときも、読む側と同じく、受け付ける名前（formstore.image_name_ok）のファイルだけを
+    移す（受け付けない名前のファイルは、様式の画像として使われていないので、移さない）"""
+
+    def image_of(image):
+        return formsave._old_info(json.dumps({"image": image}).encode())[3]
+
+    assert image_of("u-a-r1.png") == "u-a-r1.png"
+    assert image_of("notes.txt") == ""
+    assert image_of("CON") == ""
+    assert image_of("a\\b.png") == ""
 
 
 def test_unreadable_folder_blocks_opening(tmp_path):
     loaded = load(tmp_path / "ない")
-    text = loaded.blocking_text()
+    text = shown(loaded.blocking_text())
     assert text.startswith("様式のフォルダを読めないため、ファイルを開けません。")
     assert str(tmp_path / "ない") in text and "共有フォルダにつながっているか" in text
 
@@ -166,7 +217,7 @@ def test_unreadable_forms_block_opening(tmp_path):
     data["fields"] = [{"name": "幅のない範囲", "rect": [0, 0, 0, 10]}]
     json_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     loaded = load(tmp_path)
-    reasons = {p.file: p.reason for p in loaded.problems}
+    reasons = {p.file: shown(p.reason) for p in loaded.problems}
     assert reasons == {
         "nta-kihai-r8.json": "範囲（fields）が正しくありません",
         "u-big.json": "見本の画像（u-big-r1.png）が大きすぎます（縦横の上限は8000画素）",
@@ -180,7 +231,7 @@ def test_unreadable_forms_block_opening(tmp_path):
         "u-unknown.json": "「様式不明」は様式の名前に使えません",
         "u-wrongid.json": "識別子（id）がファイル名と合いません",
     }
-    text = loaded.blocking_text()
+    text = shown(loaded.blocking_text())
     assert text.startswith("次の様式を読めないため、ファイルを開けません。")
     assert (
         "・画像のない様式（u-noimage.json）：見本の画像（u-noimage-r1.png）を読めません"
@@ -241,6 +292,57 @@ def test_save_writes_new_revision_and_keeps_old_in_history(tmp_path):
     assert not [p for p in tmp_path.iterdir() if p.suffix == ".tmp"]
 
 
+def test_save_writes_image_json_history_then_change_log(tmp_path, monkeypatch):
+    """保存は、見本の画像、.json、前の版を「history」に移す、変更の記録、の順に書く。.json を置き換える時点で、新しい
+    版の画像はあり、前の版はまだ移していない。変更の記録を書く時点で、前の版は「history」に移っている"""
+    first = new_user_form(tmp_path)
+    json_path = tmp_path / f"{first.id}.json"
+    history = tmp_path / formsave.HISTORY_DIR
+    seen = {}
+
+    def state():
+        return {
+            "画像": sorted(p.name for p in tmp_path.glob(f"{first.id}-r*.png")),
+            "版": formsave.saved_revision(tmp_path, first.id).revision,
+            "history": sorted(p.name for p in history.iterdir())
+            if history.is_dir()
+            else [],
+            "記録の行": len(change_rows(tmp_path)),
+        }
+
+    real_replace, real_append = os.replace, formsave.append_change
+
+    def replace(src, dst):
+        if Path(dst) == json_path:
+            seen[".json"] = state()
+        real_replace(src, dst)
+
+    def append(*args, **kwargs):
+        seen["変更の記録"] = state()
+        real_append(*args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(formsave, "append_change", append)
+    formsave.save(tmp_path, dataclasses.replace(first, name="直した名前"), None,
+                  formsave.OP_EDIT, "suzuki")  # fmt: skip
+    r1, r2 = f"{first.id}-r1", f"{first.id}-r2"
+    assert seen == {
+        ".json": {
+            "画像": [f"{r1}.png", f"{r2}.png"],
+            "版": 1,
+            "history": [],
+            "記録の行": 2,  # 見出しと、登録の1行
+        },
+        "変更の記録": {
+            "画像": [f"{r2}.png"],
+            "版": 2,
+            "history": [f"{r1}.json", f"{r1}.png"],
+            "記録の行": 2,
+        },
+    }
+    assert len(change_rows(tmp_path)) == 3
+
+
 def test_later_saver_sees_who_saved_first(tmp_path):
     """2人が同じ版から編集を始めたとき、後の人は、先に保存した人と日時を確かめてから上書きする"""
     first = new_user_form(tmp_path)  # 2人とも第1版から編集を始める
@@ -248,8 +350,8 @@ def test_later_saver_sees_who_saved_first(tmp_path):
                    formsave.OP_EDIT, "tanaka")  # fmt: skip
     saved = formsave.saved_revision(tmp_path, first.id)
     assert saved.revision == 2 != first.revision
-    assert saved.conflict_text().startswith("tanakaさんが（20")
-    assert saved.conflict_text().endswith("）に保存しています。上書きしますか？")
+    assert shown(saved.conflict_text()).startswith("tanakaさんが（20")
+    assert shown(saved.conflict_text()).endswith("）に保存しています。上書きしますか？")
     third = formsave.save(tmp_path, dataclasses.replace(first, name="Bさんの名前"), None,
                            formsave.OP_EDIT, "sato")  # fmt: skip
     assert third.revision == 3
@@ -313,7 +415,7 @@ def test_format_numbers(tmp_path):
     assert "u-0002" in [f.id for f in loaded.active]  # 墨消しに使う
     (problem,) = loaded.problems
     assert problem.file == "u-0003.json" and problem.newer
-    assert problem.reason == (
+    assert shown(problem.reason) == (
         f"新しいバージョンのツールで保存された様式です（フォーマットの番号 {newer}）。"
         "ツールを新しいバージョンに更新してください。"
     )
@@ -401,7 +503,7 @@ def test_broken_frame_record(tmp_path):
     data["fields"][0]["frame"] = "top_bottom"
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     (problem,) = load(tmp_path).problems
-    assert problem.reason == "範囲（fields）の枠の線（frame）が正しくありません"
+    assert shown(problem.reason) == "範囲（fields）の枠の線（frame）が正しくありません"
 
 
 # ---- 見本の罫線
@@ -479,7 +581,7 @@ def test_broken_lines(tmp_path, lines, reason):
     """見本の罫線の記録が正しくない様式は、読めない様式とする（共有フォルダの中の、ほかの人が書いたファイルを読むため）"""
     write_form(tmp_path, "u-0001", "罫線の記録が正しくない様式", lines=lines)
     (problem,) = load(tmp_path).problems
-    assert problem.reason == reason
+    assert shown(problem.reason) == reason
 
 
 def test_line_match_is_saved_and_read(tmp_path):
@@ -531,7 +633,7 @@ def test_broken_line_match(tmp_path, value):
     ファイルを読むため）"""
     write_form(tmp_path, "u-0001", "下限の記録が正しくない様式", line_match=value)
     (problem,) = load(tmp_path).problems
-    assert problem.reason == "罫線の一致度の下限（line_match）が正しくありません"
+    assert shown(problem.reason) == "罫線の一致度の下限（line_match）が正しくありません"
 
 
 def test_bundled_forms_are_in_current_format():
@@ -584,9 +686,57 @@ def test_failure_after_saving_is_a_warning(tmp_path, monkeypatch):
     second = formsave.save(tmp_path, dataclasses.replace(first, name="直した名前"), None,
                             formsave.OP_EDIT, "suzuki", warnings)  # fmt: skip
     assert formsave.saved_revision(tmp_path, first.id).revision == second.revision == 2
-    assert [w.split("（PermissionError")[0] for w in warnings] == [
-        "様式の変更の記録（changes.csv）に書けませんでした"
+    assert shown(warnings) == [
+        (
+            "様式の変更の記録（changes.csv）に書けませんでした（PermissionError: [Errno 13] "
+            "Permission denied: 'changes.csv'）"
+        )
     ]
+
+
+def test_warning_after_saving_keeps_kind_and_text(tmp_path, monkeypatch, capsys):
+    """保存の後の処理の失敗の理由は、例外の型の名前と文（OS の文が手がかりになるため）。文を持つ例外は、型の名前を
+    付けずにその文を入れ（記録のための repr にしない）、記録（エラーの出力）に残さない。文を持たない例外は、経過を
+    記録に残す"""
+    first = new_user_form(tmp_path)
+
+    def text_error(*a, **k):
+        raise formsave.SaveError(texts.Forms.IMAGE_NAME_FAILED(name="x-r2.png"))
+
+    monkeypatch.setattr(formsave, "append_change", text_error)
+    warnings = []
+    formsave.save(tmp_path, dataclasses.replace(first, name="直した名前"), None,
+                  formsave.OP_EDIT, "suzuki", warnings)  # fmt: skip
+    assert shown(warnings) == [
+        (
+            "様式の変更の記録（changes.csv）に書けませんでした（"
+            "見本の画像の名前を決められませんでした（x-r2.png など））"
+        )
+    ]
+    assert capsys.readouterr().err == ""
+    i18n.set_language(i18n.EN)
+    try:
+        assert shown(warnings) == [
+            (
+                "Could not write to the form change log (changes.csv) ("
+                "Could not decide the file name of the sample image (x-r2.png, etc.))"
+            )
+        ]
+    finally:
+        i18n.set_language(i18n.JA)
+
+    def broken(*a, **k):
+        raise KeyError("試験用の想定外の例外")
+
+    monkeypatch.setattr(formsave, "append_change", broken)
+    warnings = []
+    formsave.save(tmp_path, dataclasses.replace(first, name="もう一度"), None,
+                  formsave.OP_EDIT, "suzuki", warnings)  # fmt: skip
+    assert shown(warnings) == [
+        "様式の変更の記録（changes.csv）に書けませんでした（KeyError: '試験用の想定外の例外'）"
+    ]
+    err = capsys.readouterr().err
+    assert err.count("KeyError: '試験用の想定外の例外'") == 1 and "Traceback" in err
 
 
 def test_failure_before_replacing_leaves_no_file(tmp_path, monkeypatch):
@@ -619,8 +769,11 @@ def test_delete_moves_json_first(tmp_path, monkeypatch):
     formsave.move_to_history(tmp_path, user.id, formsave.OP_DELETE, "yamada", warnings)
     assert not (tmp_path / f"{user.id}.json").exists()
     assert (tmp_path / formsave.HISTORY_DIR / f"{user.id}-r1.json").is_file()
-    assert [w.split("（")[0] for w in warnings] == [
-        "見本の画像を「history」に移せませんでした"
+    assert shown(warnings) == [
+        (
+            "見本の画像を「history」に移せませんでした（PermissionError: [Errno 13] "
+            "Permission denied）"
+        )
     ]
     assert load(tmp_path).problems == [] and load(tmp_path).forms == []
 
@@ -659,7 +812,7 @@ def test_broken_json_is_one_unreadable_form(tmp_path):
         (tmp_path / f"{form_id}-r1.png").write_bytes(hoken.image_path().read_bytes())
     write_form(tmp_path, "u-good", "読める様式")
     loaded = load_with_stack(tmp_path, 2 * 1024**2)
-    reasons = {p.form_id: p.reason for p in loaded.problems}
+    reasons = {p.form_id: shown(p.reason) for p in loaded.problems}
     assert reasons == {
         "u-deep": "ファイルを読めません（RecursionError）",
         "u-longint": "ファイルを読めません（ValueError）",
@@ -670,6 +823,70 @@ def test_broken_json_is_one_unreadable_form(tmp_path):
         "u-huge": "ファイルが大きすぎます（上限は1MB）",
     }
     assert "読める様式" in [f.name for f in loaded.forms]
+
+
+# 様式の .json の項目を、読み込みで確かめる順に並べたもの：(その項目を壊す値, そのときの理由)
+SPEC_BREAKS = [
+    (
+        {"format": 0},
+        "フォーマットの番号（format・usable_from_format）が正しくありません",
+    ),
+    ({"id": "u-other"}, "識別子（id）がファイル名と合いません"),
+    ({"name": " "}, "名前（name）がありません"),
+    ({"revision": -1}, "版（revision）が正しくありません"),
+    ({"image": "sub/x.png"}, "見本の画像のファイル名（image）が正しくありません"),
+    ({"size": [0, 1]}, "作業画像の大きさ（size）が正しくありません"),
+    ({"fields": "x"}, "範囲（fields）が正しくありません"),
+    ({"erase": "x"}, "範囲（erase）が正しくありません"),
+    ({"title_words": "x"}, "題名の語（title_words）が正しくありません"),
+    ({"title_excludes": "x"}, "題名の語（title_excludes）が正しくありません"),
+    ({"updated_by": 1}, "保存の記録（updated_at・updated_by）が正しくありません"),
+    ({"lines": "x"}, "見本の罫線（lines）が正しくありません"),
+    ({"line_match": "x"}, "罫線の一致度の下限（line_match）が正しくありません"),
+]
+
+
+@pytest.mark.parametrize("first", range(len(SPEC_BREAKS) + 1))
+def test_first_broken_item_in_check_order_is_reason(tmp_path, first):
+    """様式の .json に誤りが2つ以上あるときは、確かめる順で最初の誤りを理由にする。first 番目から後の項目をすべて
+    壊し、見本の画像も置かないとき、理由は first 番目の項目のもの（項目がすべて正しければ、見本の画像を読めないこと）"""
+    change = {}
+    for item, _ in SPEC_BREAKS[first:]:
+        change.update(item)
+    (tmp_path / "u-many.json").write_text(
+        _spec_text("u-many", **change), encoding="utf-8"
+    )
+    (problem,) = load(tmp_path).problems
+    if first < len(SPEC_BREAKS):
+        assert shown(problem.reason) == SPEC_BREAKS[first][1]
+    else:
+        assert shown(problem.reason) == "見本の画像（u-many-r1.png）を読めません"
+
+
+def test_size_and_newer_format_are_checked_before_other_items(tmp_path):
+    """大きすぎるファイルは、中身を読まずに、大きすぎることを理由にする。新しいバージョンのツールで保存された様式は、
+    識別子・名前などのほかの誤りより先に、新しいバージョンであることを理由にする"""
+    newer = formstore.FORMAT + 1
+    (tmp_path / "u-huge.json").write_text(
+        "{ 書きかけ" + "x" * formstore.MAX_SPEC_BYTES, encoding="utf-8"
+    )
+    (tmp_path / "u-newer.json").write_text(
+        _spec_text(
+            "u-newer", format=newer, usable_from_format=newer, id="u-other", name=" "
+        ),
+        encoding="utf-8",
+    )
+    reasons = {p.file: (shown(p.reason), p.newer) for p in load(tmp_path).problems}
+    assert reasons == {
+        "u-huge.json": ("ファイルが大きすぎます（上限は1MB）", False),
+        "u-newer.json": (
+            (
+                f"新しいバージョンのツールで保存された様式です（フォーマットの番号 {newer}）。"
+                "ツールを新しいバージョンに更新してください。"
+            ),
+            True,
+        ),
+    }
 
 
 def test_template_png_is_checked_to_the_end(tmp_path, monkeypatch):
@@ -692,7 +909,7 @@ def test_template_png_is_checked_to_the_end(tmp_path, monkeypatch):
     real = formstore.check_png
     monkeypatch.setattr(formstore, "check_png", lambda d: checked.append(1) or real(d))
     loaded = load(tmp_path)
-    reasons = {p.form_id: p.reason for p in loaded.problems}
+    reasons = {p.form_id: shown(p.reason) for p in loaded.problems}
     assert reasons == {
         "u-cut": "見本の画像（u-cut-r1.png）が途中で切れているか、壊れています",
         "u-crc": "見本の画像（u-crc-r1.png）が壊れています（CRC が合いません）",
@@ -741,8 +958,9 @@ def test_png_check_stops_when_data_grows_beyond_size(monkeypatch):
             return getattr(self.inner, name)
 
     monkeypatch.setattr(formstore.zlib, "decompressobj", Counting)
-    with pytest.raises(formstore.PngError, match="画像のデータの大きさが合いません"):
+    with pytest.raises(formstore.PngError) as caught:
         formstore.check_png(data)
+    assert "画像のデータの大きさが合いません" in shown(caught.value.text)
     assert sum(inflated) <= 2 * 1024**2  # 展開は1回に1MBまで。上限を超えた回で止める
     # 正しい PNG は今までどおり通る
     assert formstore.check_png(png_bytes(10, 10)) == (10, 10)
@@ -753,8 +971,9 @@ def test_png_check_rejects_data_cut_inside_ihdr():
     （PngError）。幅・高さを読む前に確かめる（確かめないと、英語の文の struct.error になる）"""
     data = png_bytes(10, 10)
     for size in range(16, 33):
-        with pytest.raises(formstore.PngError, match="PNG の画像ではありません"):
+        with pytest.raises(formstore.PngError) as caught:
             formstore.check_png(data[:size])
+        assert shown(caught.value.text) == "PNG の画像ではありません"
     assert formstore.check_png(data) == (10, 10)
 
 
@@ -835,26 +1054,25 @@ def test_english_reasons_and_labels(tmp_path):
     write_png(tmp_path / "u-big-r1.png", 9000, 600)
     write_form(tmp_path, "u-unknown", "様式不明")
     loaded = load(tmp_path)
-    reasons = {p.file: p.reason for p in loaded.problems}
+    reasons = {p.file: shown(p.reason) for p in loaded.problems}
     assert reasons == {
         "u-big.json": "The sample image (u-big-r1.png) is too large (the limit is 8000 pixels per side)",
         "u-broken.json": "The file contents are not in the form format",
         "u-noimage.json": "Cannot read the sample image (u-noimage-r1.png)",
         "u-unknown.json": '"様式不明" cannot be used as a form name',
     }
-    lines = loaded.blocking_text().splitlines()
+    lines = shown(loaded.blocking_text()).splitlines()
     assert (
         lines[0] == "Files cannot be opened because the following forms cannot be read."
     )
     assert lines[1] == "- 大きすぎる様式 (u-big.json): " + reasons["u-big.json"]
     assert lines[5] == f"Forms folder: {tmp_path}"
     assert lines[6].startswith('On the start screen, click "Edit forms"')
-    off = dataclasses.replace(loaded, off=frozenset({"u-big"}))
-    assert off.summary_text() == "Forms: 0 in use, 1 not used on this PC"
-    assert formstore.Loaded().summary_text() == "Forms: 0 in use"
     spec = dataclasses.replace(bundled("nta-fuyou-r9"), folder="/f", revision=3,
                                updated_at="2026-11-07T10:20:30", updated_by="yamada")  # fmt: skip
-    assert spec.detail_label() == "扶養控除等申告書 (revision 3, 2026-11-07 yamada)"
+    assert (
+        shown(spec.detail_label()) == "扶養控除等申告書 (revision 3, 2026-11-07 yamada)"
+    )
 
 
 # ---------------------------------------------------------------- 様式のフォルダを替えるときのコピー
@@ -923,6 +1141,16 @@ def test_copy_forms_uses_image_moved_to_history(tmp_path):
         "u-0002.json",
     ]
     assert [f.id for f in load(new).forms] == ["u-0001"]
+
+
+def test_copy_forms_skips_image_name_not_made_by_tool(tmp_path):
+    """コピーするときも、.json の見本の画像のファイル名がツールの作る形でなければ、その名前のファイルを開かずに、.json
+    だけをコピーする（読む側と同じく、読めない様式になる）"""
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    write_form(old, "u-bad", "名前の違う様式", image="CON")
+    assert formsave.copy_forms(old, new) == ["u-bad.json"]
+    assert sorted(p.name for p in new.iterdir()) == ["u-bad.json"]
 
 
 def test_copy_forms_does_not_overwrite_form_saved_meanwhile(tmp_path):

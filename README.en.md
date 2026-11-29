@@ -4,7 +4,7 @@
 
 English | [日本語](README.md)
 
-Sumikeshi Studio is a tool that, using the settings of a form registered in advance, automatically redacts (blacks out) fields on sheets filled in on that form. From scanned PDFs or photographs of sheets, it automatically detects the fields that the form specifies for redaction, and exports PDFs in which those fields are redacted. It works without an Internet connection.
+Sumikeshi Studio is a tool that, using the settings of a form registered in advance, automatically redacts (blacks out) fields on sheets filled in on that form. From scanned PDFs or photographs of sheets, it automatically detects the fields that the form specifies for redaction, and exports PDFs in which those fields are redacted. These functions are processed on the PC and do not require an Internet connection.
 
 ## Features
 
@@ -14,14 +14,14 @@ Sumikeshi Studio is a tool that, using the settings of a form registered in adva
 - **Multiple forms in one go**: Open PDFs that mix different types of documents, or multiple files and folders at once, and the tool identifies the form of each page and redacts it.
 - **Redaction areas can be corrected**: The automatically determined redaction areas can be corrected on the screen. You can move frames, resize them, add areas, and switch redaction on or off for each field. Pages that the tool cannot fully decide automatically are marked "⚠ Review".
 - **No text data left in the PDF**: The output is an image-only PDF. The text data of the original PDF file is not kept.
-- **No external communication**: Sumikeshi Studio does not send data outside the PC. For the events that the component used to read text (onnxruntime) records in Windows diagnostic data, see "Events recorded in Windows diagnostic data" in the README of the distribution package ([windows/README-en.txt](windows/README-en.txt)).
+- **Sumikeshi Studio itself does not communicate externally**: Sumikeshi Studio does not send data outside the PC. However, Windows features (Smart App Control and diagnostic data) may communicate with Microsoft about the components of Sumikeshi Studio. For details, see "Communication between Windows and Microsoft" in the README of the distribution package ([windows/README-en.txt](windows/README-en.txt)).
 
 ## Requirements
 
 | Item | Details |
 |---|---|
-| OS | Operation has been checked on Windows 11 Pro (64-bit). Operation on each version of Windows has not been checked. |
-| Internet connection | No Internet connection is required. |
+| OS | Operation has been checked on Windows 11 (64-bit). Operation on each version of Windows has not been checked. |
+| Internet connection | No Internet connection is required for use. For communication by Windows features, see "Sumikeshi Studio itself does not communicate externally" under "Features". |
 | Python | The tool runs on Python. The distribution package includes Python 3.14. |
 | CPU and memory | If the CPU and memory have enough capacity (4 or more logical CPUs and 2 GB or more of free memory), the tool works in parallel. |
 
@@ -32,14 +32,14 @@ Sumikeshi Studio is a tool that, using the settings of a form registered in adva
 The distribution package is a ZIP that contains Python, the libraries, and the tool itself (for how to build it, see "[Development](#development)"). The latest package is on the [Releases page](https://github.com/hohm-sdx/sumikeshi-studio/releases).
 
 > [!IMPORTANT]
-> If you downloaded the ZIP from the Internet (for example, from the Releases page), before extracting it, right-click the ZIP → "Properties", and if the "General" tab shows a security warning such as "This file came from another computer", select the "Unblock" check box → "OK". Windows marks a downloaded ZIP as coming from the Internet, and if you extract the ZIP with this mark, Smart App Control may block `install.bat`. If the "General" tab of the ZIP file's properties shows no warning such as "This file came from another computer", this step is not needed. If `install.bat` is blocked, delete the extracted folder, select "Unblock" for the ZIP, and then extract it again.
+> If you downloaded the ZIP from the Internet (for example, from the Releases page), before extracting it, right-click the ZIP → "Properties" → select the "Unblock" check box on the "General" tab → "OK". If you extract the ZIP without this, Smart App Control may block `install.bat`. If there is no "Unblock" check box, this step is not needed. If `install.bat` is blocked, delete the extracted folder, select "Unblock" for the ZIP, and then extract it again.
 
 1. Extract all files from the ZIP (anywhere is fine, but installation for all users cannot be done from a network folder).
-2. Double-click `install.bat` in the extracted `sumikeshi-studio` folder, and choose the type of installation (pressing Enter alone chooses 1). 1 (Just for me) moves the extracted folder to `%LOCALAPPDATA%\Programs\SumikeshiStudio` without administrator rights (on another drive, it copies the folder and deletes the original). 2 (All users of this PC) copies it to `C:\Program Files\SumikeshiStudio` with administrator rights. Both register the tool in "Installed apps" in Windows and create shortcuts on the Start menu and the desktop. They are named "墨消しスタジオ" on Japanese Windows and "Sumikeshi Studio" on other Windows. The installation messages are shown in the language selected in the tool (if none is selected, in the Windows display language).
+2. Double-click `install.bat` in the extracted `sumikeshi-studio` folder, and choose the type of installation (pressing Enter alone chooses 1). `install.bat` checks the tool itself (`app\app.zip`), and then extracts it to the installation folder. 1 (Just for me) installs it in `%LOCALAPPDATA%\Programs\SumikeshiStudio` without administrator rights, and 2 (All users of this PC) installs it in `C:\Program Files\SumikeshiStudio` with administrator rights. You can delete the extracted folder after the installation. Both register the tool in "Installed apps" in Windows and create shortcuts on the Start menu and the desktop. They are named "墨消しスタジオ" on Japanese Windows and "Sumikeshi Studio" on other Windows. The installation messages are shown in the language selected in the tool (if none is selected, in the Windows display language).
 3. If there is no forms folder or no forms are registered, you are asked whether to add the National Tax Agency forms (the three declarations) as samples (for just-for-me installation, during the installation; for installation for all users, the first time each user starts the tool). The forms added here can be deleted later (delete them with "Edit forms" on the start screen).
 4. Start the tool from the shortcut on the Start menu or the desktop.
 
-To update to a new version, extract the new ZIP and run `install.bat`. It does not ask for the type of installation, and updates the tool with the same type as before (Just for me / All users of this PC). To change the type, uninstall the tool first, and then install it. To uninstall, use "Installed apps" or `uninstall.bat` in the installed folder. Instructions for users, such as what uninstalling deletes and the forms folder when several users use the tool, are in the README in the ZIP (Japanese version [windows/README-ja.txt](windows/README-ja.txt), English version [windows/README-en.txt](windows/README-en.txt)). The changes in each version are in the release notes on the Releases page. Do not drag files onto the .bat files of the package (`install.bat`, `uninstall.bat`, `start.bat`, `sumikeshi-cli.bat`): if the name of a dragged file contains &, the part after it may be run as a separate command.
+To update to a new version, extract the new ZIP and run `install.bat`. It does not ask for the type of installation, and updates the tool with the same type as before (Just for me / All users of this PC). To change the type, uninstall the tool first, and then install it. To uninstall, use "Installed apps" or `uninstall.bat` in the installed folder. Instructions for users, such as what uninstalling deletes and the forms folder when several users use the tool, are in the README in the ZIP (Japanese version [windows/README-ja.txt](windows/README-ja.txt), English version [windows/README-en.txt](windows/README-en.txt)). The changes in each version are in the release notes on the Releases page. Do not drag files onto the .bat files of the package and the installed folder (`install.bat`, `uninstall.bat`, `start.bat`, `sumikeshi-cli.bat`): if the name of a dragged file contains &, the part after it may be run as a separate command.
 
 ## Usage
 

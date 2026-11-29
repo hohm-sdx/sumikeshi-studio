@@ -7,9 +7,12 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import threading
+import time
 from pathlib import Path
 
 import pytest
+from conftest import set_failure, shown
 from gui import (
     FIELDS,
     Qt,
@@ -27,21 +30,27 @@ from gui import (
     open_and_wait,
     open_files,
     patch_ask,
+    shortcut_table,
+    tab_order,
+    toolbar_items,
     wait,
 )
 from userforms import install_bundled
 
 from sumikeshi_studio import (
-    APP_NAME,
     app,
-    exporttext,
+    backend,
+    export,
+    exportplan,
+    exportpresenter,
     folders,
     formlist,
     i18n,
     imaging,
-    reviewtext,
+    pipeline,
+    reviewpresenter,
+    texts,
     widgets,
-    workers,
     worklog,
 )
 
@@ -96,6 +105,22 @@ def test_previous_outputs_in_folder_are_skipped_and_counted(window, files, tmp_p
     assert "墨消し済みのPDFを2件除きました" in window.status.text()
     open_files(window, [files[1]])
     assert "墨消し済みのPDF" not in window.status.text()
+
+
+def test_opening_only_unreadable_files_tells_and_keeps_open_files(
+    window, files, tmp_path
+):
+    """開けるファイルがなく、開けなかったファイルだけのときは、開けなかったことだけを知らせ（「ほかのファイルは
+    開きます」を付けない）、前に開いたファイルをそのまま残す"""
+    open_files(window, [files[0]])
+    broken = tmp_path / "壊れた.pdf"
+    broken.write_bytes(b"x")
+    count = len(window.shown)
+    open_files(window, [broken])
+    assert len(window.shown) == count + 1
+    head, rest = window.shown[-1].split("\n", 1)
+    assert head == "次のファイルは開けませんでした。" and "壊れた.pdf" in rest
+    assert [d.path for d in window.docs] == [files[0]]
 
 
 def test_folder_with_subfolders_asks_depth_and_shows_relative_paths(
@@ -372,7 +397,10 @@ def test_export_dialog_and_guards(window, files, tmp_path, monkeypatch):
     open_and_wait(window, [scan, marked])
     window.step(1)
     window.export_flow.export_to(folder)
-    assert warned == [exporttext.NO_OVERWRITE] and not window.exporting
+    assert (
+        warned == ["元のファイルには上書きできません。別のフォルダを選んでください。"]
+        and not window.exporting
+    )
     window.export_flow.exporting = True  # 出力の途中は何もしない
     window.export_flow.export_to(out_dir)
     assert list(out_dir.iterdir()) == []
@@ -390,48 +418,50 @@ def test_export_dialog_and_guards(window, files, tmp_path, monkeypatch):
 
 
 def test_export_closes_progress_then_shows_result(window, files, tmp_path, monkeypatch):
-    """出力を始めると、出力中にしてから画面の状態を更新し（出力のボタンを押せない）、出力のスレッドの合図で進み具合の
-    ダイアログを進める。終わると、進み具合のダイアログを閉じ、出力中をやめて画面の状態を更新してから、ファイルごとの
-    結果を並べた結果のダイアログを出す。この順を確かめる"""
+    """出力のあいだは、出力のボタンとファイルを開くボタンを押せない。進み具合のダイアログの文は、最後のファイルまで進む。
+    終わると、結果のダイアログを出す。結果のダイアログが出たときには、進み具合のダイアログは閉じていて、出力中でなく、
+    ファイルを開くボタンを押せる（出力するファイルはもうないので、出力のボタンは押せない）。結果のダイアログには、
+    出力した2ファイルの結果が並ぶ"""
     open_and_wait(window, list(files))
     window.step(1)
     out_dir = tmp_path / "出力"
     out_dir.mkdir()
-    order = []
-    dialog = QtWidgets.QProgressDialog
-    close, set_value, update = dialog.close, dialog.setValue, window.update_state
-
-    def updated():
-        update()
-        order.append(("更新", window.exporting, window.act_export.isEnabled()))
-
-    monkeypatch.setattr(
-        dialog,
-        "close",
-        lambda self: (order.append("ウィンドウを閉じる"), close(self))[1],
-    )
-    monkeypatch.setattr(
-        dialog,
-        "setValue",
-        lambda self, v: (order.append("進める"), set_value(self, v))[1],
-    )
-    monkeypatch.setattr(window, "update_state", updated)
+    before = window.findChildren(QtWidgets.QProgressDialog)
+    seen = []  # 結果のダイアログが出たときの、画面の状態
     monkeypatch.setattr(
         widgets.ResultDialog,
         "exec",
-        lambda self: order.append(("結果のウィンドウ", self.text.count(" → "))) or 0,
+        lambda self: (
+            seen.append(
+                {
+                    "進み具合を表示": progress.isVisible(),
+                    "進み具合の文": progress.labelText().split("\n")[0],
+                    "出力中": window.exporting,
+                    "開く": window.act_open.isEnabled(),
+                    "出力": window.act_export.isEnabled(),
+                    "結果の数": self.text.count(" → "),
+                }
+            )
+            or 0
+        ),
     )
     window.export_flow.export_to(out_dir)
-    wait(window, lambda: not window.exporting)
-    assert order[0] == ("更新", True, False)
-    assert "進める" in order
-    end = order.index("ウィンドウを閉じる")
-    assert order[end:] == [
-        "ウィンドウを閉じる",
-        ("更新", False, False),
-        ("結果のウィンドウ", 2),
+    (progress,) = [
+        d for d in window.findChildren(QtWidgets.QProgressDialog) if d not in before
     ]
-    assert ("更新", True, False) not in order[end:]
+    assert window.exporting
+    assert not window.act_export.isEnabled() and not window.act_open.isEnabled()
+    wait(window, lambda: not window.exporting)
+    assert seen == [
+        {
+            "進み具合を表示": False,
+            "進み具合の文": f"2／2ファイル目（{window.docs[1].label}）",
+            "出力中": False,
+            "開く": True,
+            "出力": False,
+            "結果の数": 2,
+        }
+    ]
 
 
 def test_reexport_after_edit_keeps_output_name(window, files, tmp_path):
@@ -457,10 +487,8 @@ def test_files_with_failed_pages_are_skipped_after_confirming(
     """処理できないページがあるファイルは、確かめてから除いて出力する"""
     open_and_wait(window, list(files))
     st = window.pages[1]
-    st.result, st.error = (
-        None,
-        "OSError: 試験",
-    )  # 2ファイル目を処理できなかったことにする
+    st.result = None  # 2ファイル目を処理できなかったことにする
+    set_failure(st, "OSError: 試験")
     window.update_state()
     assert window.export_targets() == [window.docs[0]]
     box = QtWidgets.QMessageBox
@@ -469,7 +497,7 @@ def test_files_with_failed_pages_are_skipped_after_confirming(
     out_dir = tmp_path / "出力"
     out_dir.mkdir()
     window.export_flow.export_to(out_dir)
-    assert asked[-1] == exporttext.skipped_question([window.docs[1]])
+    assert asked[-1] == shown(exportpresenter.skipped_question([window.docs[1]]))
     assert (
         not window.exporting and list(out_dir.iterdir()) == []
     )  # 「いいえ」なら出力しない
@@ -478,7 +506,7 @@ def test_files_with_failed_pages_are_skipped_after_confirming(
     window.export_flow.export_to(out_dir)
     wait(window, lambda: not window.exporting)
     assert [p.name for p in out_dir.iterdir()] == ["scan_redacted.pdf"]
-    assert exporttext.skipped_text(window.docs[1]) in window.shown[-1]
+    assert shown(exportpresenter.skipped_text(window.docs[1])) in window.shown[-1]
     assert window.docs[0].exported and not window.docs[1].exported
 
 
@@ -496,7 +524,7 @@ def test_overwrite_is_confirmed_and_result_names_folder(
     asked, answer = [], [box.StandardButton.No]
     patch_ask(monkeypatch, lambda *a, **k: asked.append(a[2]) or answer[0])
     window.export_flow.export_to(out_dir)
-    assert asked == [exporttext.overwrite_question([old], out_dir)]
+    assert asked == [shown(exportpresenter.overwrite_question([old], out_dir))]
     assert (
         not window.exporting and old.read_bytes() == b"old"
     )  # 「いいえ」なら出力しない
@@ -511,7 +539,8 @@ def test_overwrite_is_confirmed_and_result_names_folder(
 def test_subfolders_are_made_in_output_folder(window, files, tmp_path, monkeypatch):
     """サブフォルダまで開いたファイルは、出力先の下に開いたフォルダからの相対パスでフォルダを作って出力し、結果の
     ダイアログに相対パスで出す。フォルダを作れなければ、そのファイルは出力せずに理由を出す。出力先のパスが長すぎる
-    ファイルは、確かめてから除いてほかを出力し、結果のダイアログに出す"""
+    ファイルは、確かめてから除いてほかを出力し、結果のダイアログに出す。すべてのファイルの出力先のパスが長すぎれば、
+    出力できない理由を出して、何も出力しない"""
     folder = tmp_path / "in"
     (folder / "A" / "B").mkdir(parents=True)
     (folder / "C").mkdir()
@@ -524,9 +553,27 @@ def test_subfolders_are_made_in_output_folder(window, files, tmp_path, monkeypat
         window.goto_page(i)
     nested = Path("A", "B", "scan.pdf")
 
+    # 長いパスを使えない PC で、すべてのファイルの出力先のパスが長すぎるとき。出力先のフォルダを230文字にすると、
+    # 直下の「scan_redacted.pdf」も一時的な名前を含めて262文字で上限を超える
+    monkeypatch.setattr(exportplan, "long_paths", lambda: False)
+    warned = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "warning", lambda *a, **k: warned.append(a[2])
+    )
+    deeper_out = tmp_path / ("p" * (230 - len(str(tmp_path)) - 1))
+    deeper_out.mkdir()
+    window.export_flow.export_to(deeper_out)
+    refusal = (
+        "出力先のパスが長すぎるため、出力できません。\n"
+        f"・scan_redacted.pdf\n・{Path('A', 'B', 'scan_redacted.pdf')}\n"
+        f"・{Path('C', 'scan_redacted.pdf')}\n"
+        "出力先のフォルダを浅い場所（ドライブのすぐ下など）にすると出力できます。"
+    )
+    assert warned == [refusal]
+    assert not window.exporting and list(deeper_out.iterdir()) == []
+
     # 長いパスを使えない PC で、出力先のパスが長すぎるファイル。出力先のフォルダを226文字にすると、直下の
     # 「scan_redacted.pdf」は一時的な名前を含めて258文字で出力でき、C と A/B の下は260文字・262文字で上限を超える
-    monkeypatch.setattr(exporttext, "long_paths", lambda: False)
     deep_out = tmp_path / ("o" * (226 - len(str(tmp_path)) - 1))
     deep_out.mkdir()
     box = QtWidgets.QMessageBox
@@ -543,7 +590,7 @@ def test_subfolders_are_made_in_output_folder(window, files, tmp_path, monkeypat
         f"✗ {nested}：出力先のパスが長すぎるため、出力しませんでした。"
         in window.shown[-1]
     )
-    monkeypatch.setattr(exporttext, "long_paths", lambda: True)
+    monkeypatch.setattr(exportplan, "long_paths", lambda: True)
 
     # まだ出力していない A/B と C を出力する。C のフォルダは作れない
     out_dir = tmp_path / "out"
@@ -596,30 +643,149 @@ def test_two_folders_are_output_in_folders_of_their_names(window, files, tmp_pat
     ) == ["2026/scan_redacted.pdf", "2026_2/scan_redacted.pdf", "single_redacted.pdf"]
 
 
-def test_export_continues_when_analysis_process_ends(window, files, tmp_path):
-    """出力の途中で解析のプロセスが終わると、そのファイルは出力できなかったとし、残りはこのスレッドで出力する"""
+def page_images(path: Path) -> list[bytes]:
+    """出力した PDF のページごとの画像のデータ"""
+    import pypdf
+
+    return [img.data for page in pypdf.PdfReader(path).pages for img in page.images]
+
+
+def crashing_mask(monkeypatch, crash: set[Path]):
+    """出力でページを墨消しする処理を、crash のファイルのページでは解析のプロセスが終わったときと同じエラーにし、
+    ほかのページでは本物の処理を、動いたスレッドの名前を記録してから行うものに置き換える。記録の一覧を返す"""
     from concurrent.futures.process import BrokenProcessPool
 
+    real = export.mask_page
+    threads = []
+
+    def mask_page(job):
+        if job.source.path in crash:
+            raise BrokenProcessPool("解析のプロセスが終わった")
+        threads.append(threading.current_thread().name)
+        return real(job)
+
+    monkeypatch.setattr(export, "mask_page", mask_page)
+    return threads
+
+
+def test_export_continues_in_restarted_process_when_analysis_process_ends(
+    window, files, tmp_path, monkeypatch
+):
+    """出力の途中で解析のプロセスが終わると、そのファイルは出力できなかったとし、解析のプロセスを起動し直して、残りの
+    ファイルを起動し直した解析のプロセスで墨消しする（出力のスレッドでは墨消ししない）。残りのファイルの出力は、
+    解析のプロセスが終わらなかったときと同じ"""
     open_and_wait(window, list(files))
     window.step(1)  # 2ファイル目も表示する
-
-    class Broken:
-        """ページを墨消しする処理を頼むと、解析のプロセスが終わったときと同じエラーになる"""
-
-        def submit(self, fn, *args):
-            raise BrokenProcessPool("解析のプロセスが終わった")
-
-        def shutdown(self, **_):
-            pass
-
-    window.analyzer.executor = Broken()
+    # 解析のプロセスが終わらなかったときの2つ目のファイルの出力（同じページを、同じ墨消しの処理で出力する）
+    plain = tmp_path / "ふつうの出力.pdf"
+    export.export([(st.source, st.result) for st in window.docs[1].kept], plain)
+    old = window.analyzer.executor
+    threads = crashing_mask(monkeypatch, {files[0]})
     out_dir = tmp_path / "出力"
     out_dir.mkdir()
     window.export_flow.export_to(out_dir)
     wait(window, lambda: not window.exporting)
-    assert f"✗ scan.pdf：出力できませんでした。{workers.CRASHED}" in window.shown[-1]
+    assert (
+        f"✗ scan.pdf：出力できませんでした。{shown(texts.Common.ANALYSIS_CRASHED)}"
+        in window.shown[-1]
+    )
     assert [p.name for p in out_dir.iterdir()] == ["scan_redacted_2.pdf"]
-    assert not window.docs[0].exported and window.docs[1].exported
+    assert window.analyzer.executor is not old
+    assert threads and all(name.startswith("ThreadPoolExecutor") for name in threads)
+    # ページの画像（墨消しした JPEG）が同じ（PDF の識別子は、出力ごとに違う）
+    assert page_images(out_dir / "scan_redacted_2.pdf") == page_images(plain)
+
+
+def test_export_restarts_process_once_per_ended_file(
+    window, files, tmp_path, monkeypatch
+):
+    """起動し直した解析のプロセスも、残りのファイルの墨消しで終わったときは、そのファイルも出力できなかったとし、
+    解析のプロセスを起動し直す。終わったファイルはやり直さないので、起動し直すのは、終わったファイルの数まで"""
+    made = []
+    real = backend.new_executor
+
+    def counted(n):
+        made.append(n)
+        return real(n)
+
+    open_and_wait(window, list(files))
+    window.step(1)
+    monkeypatch.setattr(backend, "new_executor", counted)
+    crashing_mask(monkeypatch, set(files))
+    out_dir = tmp_path / "出力"
+    out_dir.mkdir()
+    window.export_flow.export_to(out_dir)
+    wait(window, lambda: not window.exporting)
+    for _ in range(50):  # 起動し直す依頼が残っていれば、ここで動く
+        window.qapp.processEvents()
+        time.sleep(0.01)
+    assert list(out_dir.iterdir()) == []
+    assert len(made) == 2  # 2つのファイルが、それぞれ1回ずつ解析のプロセスを終わらせた
+    assert not window.docs[0].exported and not window.docs[1].exported
+
+
+def test_export_stops_when_process_cannot_be_restarted(
+    window, files, tmp_path, monkeypatch
+):
+    """出力の途中で解析のプロセスが終わり、起動し直せないときは、残りのファイルを出力しない（出力のスレッドで
+    墨消ししない）。理由は「解析のプロセスを起動できませんでした。」"""
+    open_and_wait(window, list(files))
+    window.step(1)
+    threads = crashing_mask(monkeypatch, {files[0]})
+    monkeypatch.setattr(backend, "RESTART_WAIT", 0.3)
+
+    def cannot_start(n):
+        raise RuntimeError("起動できない")
+
+    monkeypatch.setattr(backend, "new_executor", cannot_start)
+    out_dir = tmp_path / "出力"
+    out_dir.mkdir()
+    window.export_flow.export_to(out_dir)
+    wait(window, lambda: not window.exporting)
+    assert list(out_dir.iterdir()) == [] and threads == []
+    assert (
+        f"✗ scan.pdf：出力できませんでした。{shown(texts.Common.ANALYSIS_CRASHED)}"
+        in window.shown[-1]
+    )
+    assert (
+        f"出力できませんでした。{shown(texts.Common.ANALYSIS_NOT_STARTED)}"
+        in window.shown[-1]
+    )
+
+
+def test_export_does_not_replace_file_made_after_question(
+    window, files, tmp_path, monkeypatch
+):
+    """上書きの確認は、出力の計画を立てたときにあるファイルで行う。その後に出力先にできた同じ名前のファイルは、尋ねて
+    いないので置き換えず、そのファイルは出力できなかったとする。確認で「はい」と答えたファイルは置き換える"""
+    open_and_wait(window, list(files))
+    window.step(1)
+    out_dir = tmp_path / "出力"
+    out_dir.mkdir()
+    confirmed = out_dir / "scan_redacted.pdf"
+    confirmed.write_bytes(
+        b"before"
+    )  # 計画のときにある（上書きを尋ねて「はい」と答える）
+    late = out_dir / "scan_redacted_2.pdf"
+    real = export.export
+
+    def made_late(pages, out, *args, **kwargs):
+        if out == late:
+            late.write_bytes(
+                b"other"
+            )  # 計画の後に、ほかのソフトが同じ名前のファイルを作った
+        return real(pages, out, *args, **kwargs)
+
+    monkeypatch.setattr(export, "export", made_late)
+    window.export_flow.export_to(out_dir)
+    wait(window, lambda: not window.exporting)
+    assert confirmed.read_bytes().startswith(b"%PDF")
+    assert late.read_bytes() == b"other"
+    assert (
+        "出力先に同じ名前のファイルがあります（scan_redacted_2.pdf）"
+        in window.shown[-1]
+    )
+    assert window.docs[0].exported and not window.docs[1].exported
 
 
 def test_export_reports_worklog_failure(window, files, tmp_path, monkeypatch):
@@ -646,7 +812,6 @@ def test_export_reports_worklog_failure(window, files, tmp_path, monkeypatch):
 
 def test_changed_input_is_not_exported(window, files, tmp_path):
     """開いたときの大きさと更新日時を覚え、出力のときに違えば、そのファイルは出力しない"""
-    from sumikeshi_studio import export
 
     open_and_wait(window, list(files))
     window.step(1)
@@ -656,7 +821,8 @@ def test_changed_input_is_not_exported(window, files, tmp_path):
     out_dir.mkdir()
     window.export_flow.export_to(out_dir)
     wait(window, lambda: not window.exporting)
-    assert f"✗ scan.pdf：出力できませんでした。{export.CHANGED}" in window.shown[-1]
+    changed = shown(texts.Export.INPUT_CHANGED)
+    assert f"✗ scan.pdf：出力できませんでした。{changed}" in window.shown[-1]
     assert [p.name for p in out_dir.iterdir()] == ["scan_redacted_2.pdf"]
     assert not window.docs[0].exported and window.docs[1].exported
     assert [r["Input file"] for r in log_rows(tmp_path)] == [str(files[1])]
@@ -736,8 +902,8 @@ def test_page_is_deleted_after_asking_and_can_be_undone(window, files, monkeypat
     window.toggle_page_deleted()
     st = window.pages[0]
     assert st.deleted and not window.docs[0].exported  # 未出力に戻る
-    assert window.page_items[0].text(0) == app.reviewtext.joined(
-        app.reviewtext.page_parts(st)
+    assert window.page_items[0].text(0) == shown(
+        app.reviewpresenter.joined(app.reviewpresenter.page_parts(st))
     )
     assert window.act_delete_page.text() == "削除を取り消す"
     assert not window.act_left.isEnabled()  # 削除したページは回せない
@@ -761,7 +927,7 @@ def test_page_is_deleted_after_asking_and_can_be_undone(window, files, monkeypat
     window.toggle_page_deleted()
     assert view.pixmap_item.opacity() < 1
     assert window.banner.isVisible()
-    assert window.banner.text() == app.reviewtext.page_messages(st)[0][0]
+    assert window.banner.text() == shown(app.reviewpresenter.page_messages(st))[0][0]
     assert all(
         i.pen().style() == Qt.PenStyle.DashLine
         and i.brush().style() == Qt.BrushStyle.NoBrush
@@ -817,16 +983,166 @@ def test_deleted_notice_is_shown_above_the_page(window, files, monkeypatch):
     st.result = None
     window.toggle_page_deleted(1)
     assert banner.isVisible()
-    st.error = "OSError: 試験"
+    set_failure(st, "OSError: 試験")
     window.show_current()
     assert banner.isVisible()
+
+
+def test_page_ending_process_does_not_fail_page_analyzed_with_it(
+    new_window, two_pages, monkeypatch
+):
+    """解析のプロセスが2つのとき、1ページの解析で解析のプロセスが終わっても、同時に解析していたページは巻き込まれずに
+    解析できる。終わらせたページは、1ページずつのやり直しでも終わり、「✕ 処理できません」になる（理由は「解析の
+    プロセスが途中で終了しました。」）"""
+    from concurrent.futures.process import BrokenProcessPool
+
+    monkeypatch.setenv(backend.ENV_PROCESSES, "2")
+    real = pipeline.analyze
+    tried = []
+
+    def analyze(page, *args, **kwargs):
+        tried.append(page.index)
+        if page.index == 0:
+            raise BrokenProcessPool("解析のプロセスが終わった")
+        return real(page, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "analyze", analyze)
+    window = new_window()
+    open_and_wait(window, [two_pages])
+    first, second = window.pages
+    assert shown(first.error) == shown(texts.Common.ANALYSIS_CRASHED)
+    assert first.result is None
+    assert second.error is None and second.result is not None
+    assert "✕ 処理できません" in window.page_items[0].text(0)
+    assert "✕ 処理できません" not in window.page_items[1].text(0)
+    assert tried.count(0) >= 2  # 終わらせたページは、1ページずつでやり直した
+
+
+def test_closing_during_analysis_drops_late_results(
+    gui_env, two_pages, monkeypatch, caplog
+):
+    """起動の画面と解析のプロセスを共有する墨消しの画面（ツールの使い方）を、解析の途中で閉じても、強制終了せず、
+    エラーも記録されない。閉じた後に解析が終わったページの結果は、解析の部品には届くが、閉じた画面は受け取らない"""
+    import logging
+
+    from sumikeshi_studio.backend import Session
+    from sumikeshi_studio.workers import screen_owner
+
+    gate, started = threading.Event(), threading.Event()
+    real = pipeline.analyze
+
+    def analyze(page, *args, **kwargs):
+        if page.index == 1:
+            started.set()
+            gate.wait(30)
+        return real(page, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "analyze", analyze)
+    shown, qapp = gui_env
+    session = Session(screen_owner())
+    try:
+        window = app.MainWindow(session)
+        window.shown, window.qapp = shown, qapp
+        window.show()
+        session.start()
+        wait(window, lambda: window.ready)
+        closed = []
+        window.closed.connect(lambda: closed.append(True))
+        open_files(window, [two_pages])
+        wait(window, lambda: started.is_set() and window.pages[0].ready)
+        window.close()
+        assert closed == [True]
+        late = []
+        session.analyzer.page_done.connect(lambda token, index, *_: late.append(index))
+        gate.set()
+        end = time.time() + 30
+        while late != [1]:
+            qapp.processEvents()
+            time.sleep(0.01)
+            assert time.time() < end, "閉じた後の結果が届かなかった"
+        assert [
+            r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR
+        ] == []
+    finally:
+        gate.set()
+        session.shutdown()
+
+
+def test_window_does_not_close_while_exporting(window, files, tmp_path, monkeypatch):
+    """出力のあいだは、墨消しの画面を閉じない（出力の途中の一時的なファイルを残さないため）。出力が終わった後は閉じられ、
+    出力先に一時的なファイルは残らない"""
+    open_and_wait(window, list(files))
+    window.step(1)
+    gate = threading.Event()
+    real = export.mask_page
+
+    def slow(job):
+        gate.wait(30)
+        return real(job)
+
+    monkeypatch.setattr(export, "mask_page", slow)
+    out_dir = tmp_path / "出力"
+    out_dir.mkdir()
+    window.export_flow.export_to(out_dir)
+    assert window.exporting
+    assert not window.close() and window.isVisible()
+    gate.set()
+    wait(window, lambda: not window.exporting)
+    assert sorted(p.name for p in out_dir.iterdir()) == [
+        "scan_redacted.pdf",
+        "scan_redacted_2.pdf",
+    ]
+    qapp = window.qapp
+    assert window.close()
+    for _ in range(20):  # 閉じた画面を消させる（WA_DeleteOnClose）
+        qapp.processEvents()
+        time.sleep(0.01)
+
+
+def test_pages_that_cannot_be_analyzed_show_their_reasons(window, files, monkeypatch):
+    """解析のプロセスが途中で終わったページ（1ページずつのやり直しでも終わる）は「解析のプロセスが途中で終了しました。」、
+    入力のファイルを読めないページ（imaging.InputError）は、その理由の文だけ（例外の型の名前を付けない）を、処理できない
+    ページの理由として示す。ページの一覧は、どちらも「✕ 処理できません」"""
+    from concurrent.futures.process import BrokenProcessPool
+
+    real = pipeline.analyze
+
+    def analyze(page, *args, **kwargs):
+        if page.path == files[0]:
+            raise BrokenProcessPool("解析のプロセスが終わった")
+        if page.path == files[1]:
+            raise imaging.InputError("PDF の1ページ目を読めません: scan.pdf")
+        return real(page, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "analyze", analyze)
+    open_and_wait(window, list(files))
+
+    def shown_text():
+        return "".join(
+            i.toPlainText()
+            for i in window.view.scene().items()
+            if hasattr(i, "toPlainText")
+        )
+
+    assert (
+        f"このページを処理できませんでした。\n{shown(texts.Common.ANALYSIS_CRASHED)}"
+        in shown_text()
+    )
+    window.goto_page(1)
+    assert (
+        "このページを処理できませんでした。\nPDF の1ページ目を読めません: scan.pdf"
+        in shown_text()
+    )
+    assert "InputError" not in shown_text()
+    assert all("✕ 処理できません" in window.page_items[i].text(0) for i in (0, 1))
 
 
 def test_failed_page_view_tells_how_to_export(window, files, monkeypatch):
     """処理できないページを表示すると、削除すればほかのページを出力できることを知らせる"""
     open_and_wait(window, list(files))
     st = window.pages[1]
-    st.result, st.error = None, "OSError: 試験"
+    st.result = None
+    set_failure(st, "OSError: 試験")
     window.goto_page(1)
 
     def shown_text():
@@ -952,7 +1268,7 @@ def test_changed_input_is_not_drawn_again(window, files, tmp_path, monkeypatch):
     """手放したページを表示するときに、元のファイルが開いた後に変わっていれば、描き直さずに理由を出す"""
     import shutil
 
-    from sumikeshi_studio import export, workcache
+    from sumikeshi_studio import workcache
 
     monkeypatch.setattr(workcache, "budget_for", lambda available: 1)
     copies = []
@@ -964,7 +1280,7 @@ def test_changed_input_is_not_drawn_again(window, files, tmp_path, monkeypatch):
     with copies[1].open("ab") as f:
         f.write(b"%% changed\n")
     window.goto_page(1)
-    assert view_text(window) == export.CHANGED
+    assert view_text(window) == shown(texts.Export.INPUT_CHANGED)
     assert window.cache.get(1) is None and not window.drawing
 
 
@@ -1053,7 +1369,8 @@ def test_failed_page_can_be_deleted_to_export(window, two_pages, tmp_path, monke
 
     open_and_wait(window, [two_pages])
     st = window.pages[1]
-    st.result, st.error = None, "OSError: 試験"
+    st.result = None
+    set_failure(st, "OSError: 試験")
     window.update_state()
     assert window.export_targets() == []
     ask_with(monkeypatch, [QtWidgets.QMessageBox.StandardButton.Yes])
@@ -1183,13 +1500,9 @@ def test_screen_process_does_not_load_ocr_model(files, tmp_path):
         f"""
         import sys, time
         from pathlib import Path
-        from PySide6.QtCore import QSettings
         from PySide6.QtWidgets import QApplication
         from sumikeshi_studio import app
 
-        QSettings.setPath(
-            QSettings.Format.IniFormat, QSettings.Scope.UserScope, {str(tmp_path / "ini")!r}
-        )
         qa = QApplication([])
         win = app.MainWindow()
         win.open_paths([Path({str(files[0])!r})])  # 起動の準備が終わってから開く
@@ -1209,6 +1522,7 @@ def test_screen_process_does_not_load_ocr_model(files, tmp_path):
         **os.environ,
         "QT_QPA_PLATFORM": "offscreen",
         "LOCALAPPDATA": str(tmp_path / "appdata"),
+        "APPDATA": str(tmp_path / "roaming"),
     }
     out = subprocess.run(
         [sys.executable, "-c", code],
@@ -1238,11 +1552,11 @@ def test_status_shows_preparing_and_failed_preload(window):
     """画面下の起動の準備のラベル（準備中と、準備の失敗）の文・種類・マウスを重ねたときの説明"""
     window.ready = False
     window.update_state()
-    text, _, tip = app.reviewtext.wait_parts("", False, [], None)[0]
+    text, _, tip = shown(app.reviewpresenter.wait_parts(None, False, [], None))[0]
     assert window.status.parts[0] == (text, widgets.Tone.NEUTRAL, tip)
     error = "解析のプロセスを起動できませんでした。"
     window.preload_done(error)
-    text, _, tip = app.reviewtext.wait_parts(error, True, [], None)[0]
+    text, _, tip = shown(app.reviewpresenter.wait_parts(error, True, [], None))[0]
     assert window.status.parts[0] == (text, widgets.Tone.ERROR, tip)
     assert window.shown[-1] == (
         "起動の準備ができませんでした。\n解析のプロセスを起動できませんでした。"
@@ -1353,9 +1667,9 @@ def test_export_in_english(new_window, files, tmp_path, monkeypatch):
 def test_help_button_shows_operations(window):
     """長い操作の説明は画面に出し続けず、「操作の説明」のボタンでダイアログに出す"""
     # ウィンドウの題名はツールの名前
-    assert window.windowTitle() == APP_NAME
+    assert window.windowTitle() == texts.Common.APP_NAME.ja
     window.help_button.click()
-    assert window.shown[-1] == reviewtext.help_text()
+    assert window.shown[-1] == shown(reviewpresenter.help_text())
     assert "・手で追加した範囲を右クリック：削除する" in window.shown[-1]
     legend = [w.text() for w in window.legend_bar.findChildren(QtWidgets.QLabel)]
     assert legend == [
@@ -1369,9 +1683,9 @@ def test_help_button_shows_operations(window):
 def test_empty_view_message_uses_widget_font(window):
     """ページがないときの案内の文は、部品の書体（名前のある書体）で描く（名前が空の書体にすると、Windows では
     MS Sans Serif に置き換わり、Qt の警告が出るため）"""
-    texts = [i for i in window.view.scene().items() if hasattr(i, "toPlainText")]
-    assert [t.toPlainText() for t in texts] == [app.EMPTY_TEXT]
-    font = texts[0].font()
+    items = [i for i in window.view.scene().items() if hasattr(i, "toPlainText")]
+    assert [t.toPlainText() for t in items] == [shown(texts.Review.EMPTY)]
+    font = items[0].font()
     assert font.family() != "" and font.family() == window.view.font().family()
     assert font.pointSize() == 14
 
@@ -1417,8 +1731,8 @@ def test_page_list_and_status_use_labels(window, files):
     role = widgets.LabelDelegate
     assert item.data(0, role.MAIN_ROLE) == "1ページ　保険料控除申告書"
     assert ("未表示", "neutral") in item.data(0, role.LABELS_ROLE)
-    assert item.text(0) == app.reviewtext.joined(
-        app.reviewtext.page_parts(window.pages[1])
+    assert item.text(0) == shown(
+        app.reviewpresenter.joined(app.reviewpresenter.page_parts(window.pages[1]))
     )
     labels = {lb.text(): lb.tone for lb in window.status.labels if lb.isVisible()}
     assert labels["まだ表示していないページ：1"] is widgets.Tone.WARN
@@ -1828,8 +2142,8 @@ def test_result_dialog_opens_folders(window, files, tmp_path, monkeypatch):
     assert window.shown[-1] == (
         f"出力先のフォルダを開けませんでした（{out_dir}）。共有フォルダにつながっているか確かめてください。"
     )
-    warn.open_folder(tmp_path / "ない", "作業ログのフォルダ")
-    assert window.shown[-1].startswith("作業ログのフォルダを開けませんでした（")
+    warn.open_folder(tmp_path / "ない", "作業ログのフォルダを開けませんでした。")
+    assert window.shown[-1] == "作業ログのフォルダを開けませんでした。"
     warn.close_button.click()
 
 
@@ -1918,6 +2232,49 @@ def test_main_window_widgets_have_names_for_automation(window):
         ("status_labels", QtWidgets.QWidget),
     ):
         assert len(window.findChildren(kind, name)) == 1, name
+
+
+def test_main_window_tab_order_toolbar_and_shortcuts(window):
+    """墨消しの画面の、Tab キーで移る部品の順（ツールバーのボタンには移らない）、ツールバーに並ぶものの順、操作ごとの
+    キー"""
+    assert tab_order(window) == [
+        "page_view",
+        "QWidget「」（page_view の中）",
+        "page_list",
+        "export",
+        "help",
+    ]
+    assert toolbar_items(window.tool_bar) == [
+        "open_files",
+        "open_folder",
+        "|",
+        "prev_page",
+        "next_page",
+        "|",
+        "rotate_left",
+        "rotate_right",
+        "delete_page",
+        "|",
+        "undo",
+        "redo",
+        "|",
+        "fit",
+        "zoom_in",
+        "zoom_out",
+        "QWidget「」（tool_bar の中）",  # 出力のボタンを右端に寄せる空き
+        "export",
+    ]
+    assert shortcut_table(window) == {
+        "open_files": ["Ctrl+O"],
+        "prev_page": ["PgUp"],
+        "next_page": ["PgDown"],
+        "undo": ["Ctrl+Z"],
+        "redo": ["Ctrl+Y", "Ctrl+Shift+Z"],
+        "fit": ["Ctrl+0"],
+        "zoom_in": ["Ctrl++", "Ctrl+="],
+        "zoom_out": ["Ctrl+-"],
+        "export": ["Ctrl+S"],
+    }
 
 
 def test_result_dialog_has_names_for_automation(window, tmp_path):

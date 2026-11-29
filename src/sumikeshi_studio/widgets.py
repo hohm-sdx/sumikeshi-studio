@@ -51,7 +51,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .i18n import tr
+from . import texts
+from .i18n import render
 
 
 class Tone(enum.Enum):
@@ -557,7 +558,9 @@ def ask_box(parent, title: str, text: str) -> tuple[QMessageBox, QPushButton]:
     """「はい」「いいえ」で確かめる確認のメッセージと「はい」のボタン。既定のボタン（Enter）と Esc は「いいえ」。
     ボタンの名前は confirm_box と同じ（accept・reject）。Qt の標準のボタンは、Qt の翻訳を読み込んでいないので日本語の
     画面でも英語の文になるため、ボタンの文はツールが付ける"""
-    return confirm_box(parent, title, text, "", tr("はい"), tr("いいえ"))
+    return confirm_box(
+        parent, title, text, "", render(texts.Common.YES), render(texts.Common.NO)
+    )
 
 
 def ask(parent, title: str, text: str) -> bool:
@@ -613,6 +616,7 @@ class ResultDialog(QDialog):
         warning: bool,
         folders: list[tuple[str, Path, str]],
     ):
+        """出力の結果の文と、フォルダを開くボタンと、「閉じる」のボタンを並べたダイアログを作る"""
         super().__init__(parent)
         # 自動の確認で見分けるための、言語によらない名前（launcher.py の起動の画面と同じ決まり）
         self.setObjectName("export_result")
@@ -641,15 +645,17 @@ class ResultDialog(QDialog):
         body.addWidget(scroll, 1)
         self.folder_buttons: list[QPushButton] = []
         row = QHBoxLayout()
-        for i, (text_, folder, what) in enumerate(folders, 1):
+        for i, (text_, folder, failed) in enumerate(folders, 1):
             b = QPushButton(text_)
             b.setObjectName(f"show_folder_{i}")
             b.setAutoDefault(False)  # Enter で押さない
-            b.clicked.connect(lambda _=False, f=folder, w=what: self.open_folder(f, w))
+            b.clicked.connect(
+                lambda _=False, f=folder, m=failed: self.open_folder(f, m)
+            )
             row.addWidget(b)
             self.folder_buttons.append(b)
         row.addStretch()
-        self.close_button = QPushButton(tr("閉じる"))
+        self.close_button = QPushButton(render(texts.Common.CLOSE))
         self.close_button.setObjectName("close")
         self.close_button.setDefault(True)
         self.close_button.clicked.connect(self.accept)
@@ -659,18 +665,11 @@ class ResultDialog(QDialog):
         layout.addLayout(row)
         self.resize(640, min(160 + 22 * text.count("\n"), 600))
 
-    def open_folder(self, folder: Path, what: str) -> None:
-        """フォルダをエクスプローラーで開く。ダイアログは開いたままにする。開けなければ理由を知らせる"""
+    def open_folder(self, folder: Path, failed: str) -> None:
+        """フォルダをエクスプローラーで開く。ダイアログは開いたままにする。開けなければ、failed（開けなかったときの
+        メッセージ）を出す"""
         if not (
             folder.is_dir()
             and QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
         ):
-            QMessageBox.warning(
-                self,
-                self.windowTitle(),
-                tr(
-                    "{what}を開けませんでした（{folder}）。共有フォルダにつながっているか確かめてください。",
-                    what=what,
-                    folder=folder,
-                ),
-            )
+            QMessageBox.warning(self, self.windowTitle(), failed)

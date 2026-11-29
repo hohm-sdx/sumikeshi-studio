@@ -13,11 +13,13 @@ Linux でも Windows でも作れる。作るときはインターネットに�
    ライブラリが読み込む Visual C++ のランタイムのうち、同梱されていないものを python フォルダにコピーする
 4. すべての .exe・.dll・.pyd の署名を osslsigncode で検証し、決まり（SIGNERS・UNSIGNED）から外れたら止める。
    署名した証明書の失効は、署名の中の証明書の CRL の配布先から make_dist が CRL を取って確かめる
-5. windows/ の導入用のファイルを、フォルダの配置のまま加え（入口の .bat は一番上、PowerShell のスクリプトは scripts\\）、
-   version.txt（バージョン・作った日・元のコミット・公開のソースの場所・Python と PDFium のバージョン。--public の
-   ときは元のコミットを書かない）を書き、
-   README-ja.txt・README-en.txt の最長のパスの数を書き込み、
-   dist/sumikeshi-studio-<バージョン>-<日付>-win64.zip にまとめる
+5. windows/ の導入用のファイルを、表（WINDOWS_PLACES）のとおり、本体（導入先のフォルダになるもの）と外（ツールの利用者が
+   展開して install.bat を動かすもの）に、フォルダの配置のまま加え（入口の .bat は一番上、PowerShell のスクリプトは
+   scripts\\）、version.txt（バージョン・作った日・元のコミット・公開のソースの場所・Python と PDFium のバージョン。
+   --public のときは元のコミットを書かない）と licenses\\ を、本体と外の両方に入れる
+6. 本体を app\\app.zip にまとめ（中のパスは導入先のフォルダからの相対パス）、その大きさ・SHA-256・ファイルの数とバージョンを
+   app\\app.json に書き、外を dist/sumikeshi-studio-<バージョン>-<日付>-win64.zip にまとめる（app.zip は圧縮済みなので、
+   圧縮せずに入れる）。install.ps1 が、app.json で app.zip を確かめてから、導入先に展開する
 
 使い方（リポジトリの直下で。osslsigncode が PATH にないときは、環境変数 OSSLSIGNCODE で場所を渡す）:
     uv run python tools/make_dist.py [--public]
@@ -48,6 +50,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from sumikeshi_studio import __version__
+from sumikeshi_studio.nativecheck import UNSIGNED_FILES
 from sumikeshi_studio.version import MADE_PREFIX, VERSION_FILE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,6 +100,25 @@ SHIBOKEN_UNUSED = ["include", "lib", "*.lib"]
 # 展開するため、ここを短くしてパスを短くする。バージョンと日付は ZIP の名前と version.txt に残す
 FOLDER = "sumikeshi-studio"
 NAME = "sumikeshi-studio"  # ZIP の名前の始まり
+# 本体の ZIP（導入先のフォルダの中身）と、その値（大きさ・SHA-256・ファイルの数・バージョン）を書くファイル。外の FOLDER の
+# 下の APP_DIR に置く
+APP_DIR = "app"
+APP_ZIP = "app.zip"
+APP_JSON = "app.json"
+OUTER, APP = "outer", "app"  # WINDOWS_PLACES の、入れる場所
+# windows/ の導入用のファイル（windows/ からの相対パス）を入れる場所：外（配布用パッケージの一番上。ツールの利用者が展開して
+# install.bat を動かす）と本体（app.zip。導入先のフォルダになる）。README は、展開したときにもインストールした後にも読める
+# ように、両方に入れる。windows/ のファイルは、どれもこの表に書く（書いていないファイルがあれば、作らずに止める）
+WINDOWS_PLACES = {
+    "install.bat": (OUTER,),
+    "scripts/install.ps1": (OUTER,),
+    "README-ja.txt": (OUTER, APP),
+    "README-en.txt": (OUTER, APP),
+    "uninstall.bat": (APP,),
+    "scripts/uninstall.ps1": (APP,),
+    "start.bat": (APP,),
+    "sumikeshi-cli.bat": (APP,),
+}
 PRODUCT = (
     "Sumikeshi Studio"  # version.txt の1行目に書くツールの名前（言語によらない名前）
 )
@@ -190,7 +212,8 @@ CRL_TIMEOUT = 60
 PEM_CRL_BEGIN = b"-----BEGIN X509 CRL-----"
 PEM_CRL_END = b"-----END X509 CRL-----"
 # 配布用パッケージの中の .exe・.dll・.pyd は、ここに当たれば、その発行先の署名で検証が通ること（上から順に当てる）。どれにも
-# 当たらないものは、署名がなく、UNSIGNED に書いたものであること。外れたら配布用パッケージを作るのを止める
+# 当たらないものは、署名がなく、nativecheck.UNSIGNED に書いたものであること（ツールの起動のときにも、その一覧の部品を確かめる）。
+# 外れたら配布用パッケージを作るのを止める
 PE_SUFFIXES = (".exe", ".dll", ".pyd")
 SITE = f"{FOLDER}/python/Lib/site-packages"
 PSF = "Python Software Foundation"
@@ -206,55 +229,6 @@ SIGNERS = [
     (f"{SITE}/onnxruntime/**", MICROSOFT),
     (f"{SITE}/*.libs/msvcp140-*.dll", MICROSOFT),
 ]
-# 署名のない部品（site-packages からの相対パス。ライブラリのバージョンを上げて変わったら、確かめて書き直す）。
-# ツールが読み込むのは14個で、ほかは読み込まない
-UNSIGNED = {
-    "numpy 2.5.4": [
-        "numpy/_core/_multiarray_tests.cp314-win_amd64.pyd",
-        "numpy/_core/_multiarray_umath.cp314-win_amd64.pyd",
-        "numpy/_core/_operand_flag_tests.cp314-win_amd64.pyd",
-        "numpy/_core/_rational_tests.cp314-win_amd64.pyd",
-        "numpy/_core/_simd.cp314-win_amd64.pyd",
-        "numpy/_core/_struct_ufunc_tests.cp314-win_amd64.pyd",
-        "numpy/_core/_umath_tests.cp314-win_amd64.pyd",
-        "numpy/fft/_pocketfft_umath.cp314-win_amd64.pyd",
-        "numpy/linalg/_umath_linalg.cp314-win_amd64.pyd",
-        "numpy/linalg/lapack_lite.cp314-win_amd64.pyd",
-        "numpy/random/_bounded_integers.cp314-win_amd64.pyd",
-        "numpy/random/_common.cp314-win_amd64.pyd",
-        "numpy/random/_generator.cp314-win_amd64.pyd",
-        "numpy/random/_mt19937.cp314-win_amd64.pyd",
-        "numpy/random/_pcg64.cp314-win_amd64.pyd",
-        "numpy/random/_philox.cp314-win_amd64.pyd",
-        "numpy/random/_sfc64.cp314-win_amd64.pyd",
-        "numpy/random/bit_generator.cp314-win_amd64.pyd",
-        "numpy/random/mtrand.cp314-win_amd64.pyd",
-        "numpy.libs/libscipy_openblas64_-ed4f167a5330424524f45258e7ca2c8d.dll",
-    ],
-    "pillow 13.0.0": [
-        "PIL/_avif.cp314-win_amd64.pyd",
-        "PIL/_imaging.cp314-win_amd64.pyd",
-        "PIL/_imagingcms.cp314-win_amd64.pyd",
-        "PIL/_imagingft.cp314-win_amd64.pyd",
-        "PIL/_imagingmath.cp314-win_amd64.pyd",
-        "PIL/_imagingmorph.cp314-win_amd64.pyd",
-        "PIL/_imagingtk.cp314-win_amd64.pyd",
-        "PIL/_webp.cp314-win_amd64.pyd",
-    ],
-    "opencv-python-headless 5.0.0.93": ["cv2/cv2.pyd"],
-    "shapely 2.2.0": [
-        "shapely/_geometry_helpers.cp314-win_amd64.pyd",
-        "shapely/_geos.cp314-win_amd64.pyd",
-        "shapely/lib.cp314-win_amd64.pyd",
-        "shapely.libs/geos-bf067cd6ff74ee0ad5f3ff52c7ef08c9.dll",
-        "shapely.libs/geos_c-6dd9fd915eef8a7928285416bef1e666.dll",
-    ],
-    "pyclipper 1.4.0": ["pyclipper/_pyclipper.cp314-win_amd64.pyd"],
-    "psutil 7.2.2": ["psutil/_psutil_windows.pyd"],
-    "pypdfium2 5.14.0（PDFium 159.0.8138）": ["pypdfium2_raw/pdfium.dll"],
-    "protobuf 7.36.2": ["google/_upb/_message.pyd"],
-}
-UNSIGNED_FILES = {f for files in UNSIGNED.values() for f in files}
 
 
 def pure_hashes(lock_text: str, names=PURE_PACKAGES) -> dict[str, str]:
@@ -999,37 +973,84 @@ def version_file_text(stamp: datetime, site: Path, commit: str | None) -> str:
     )
 
 
-# README の、ZIP の中の最長のパスと、展開先のフォルダの名前の上限の文。配布用パッケージを作るときに測った値を書き込む（手で
-# 書き直すと、名前を変えたときに古い数のまま配布用パッケージができるおそれがあるため）。上限は、Windows のパスの長さの上限
-# （260文字）から、最長のパスと3文字（区切りの \ など）を引いた値
-README_FILES = ("README-ja.txt", "README-en.txt")
-PATH_LENGTH_TEXTS = (
-    re.compile(
-        r"(この ZIP の中の最も長いパスは)\d+(文字です。展開先のフォルダの名前が)\d+(文字を超えない)"
-    ),
-    re.compile(
-        r"(The longest path in this ZIP is )\d+( characters\. Keep the path of the destination folder to )\d+( characters)"
-    ),
-)
+README_FILES = (
+    "README-ja.txt",
+    "README-en.txt",
+)  # 配布の README（外と本体の両方に入れる）
 
 
-def folder_limit(longest: int) -> int:
-    """展開先のフォルダの名前の上限の文字数"""
-    return 260 - 3 - longest
-
-
-def set_path_lengths(text: str, longest: int) -> str:
-    """README の文に、最長のパスと展開先のフォルダの名前の上限を書き込む。文がちょうど1つないときは止める
-    （README を書き直して文が消えたときに、数のないまま配布用パッケージを作らないため）"""
-    found = 0
-    for pattern in PATH_LENGTH_TEXTS:
-        text, n = pattern.subn(
-            rf"\g<1>{longest}\g<2>{folder_limit(longest)}\g<3>", text
+def place_windows_files(src: Path, app: Path, outer: Path) -> None:
+    """windows/（src）の導入用のファイルを、WINDOWS_PLACES のとおり、本体（app）と外（outer）に、フォルダの配置のまま
+    コピーする。表に書いていないファイルか、表にあって windows/ にないファイルがあれば止める"""
+    have = {p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()}
+    if have != set(WINDOWS_PLACES):
+        sys.exit(
+            "windows/ のファイルと、入れる場所の表（WINDOWS_PLACES）が合いません："
+            f"表にない {sorted(have - set(WINDOWS_PLACES))}、windows/ にない {sorted(set(WINDOWS_PLACES) - have)}"
         )
-        found += n
-    if found != 1:
-        sys.exit(f"README に、最長のパスの文が1つではありません（{found}個）")
-    return text
+    for rel, places in WINDOWS_PLACES.items():
+        for place in places:
+            dest = (app if place == APP else outer) / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src / rel, dest)
+
+
+def unsafe_names(names: list[str]) -> list[str]:
+    """ZIP の中の名前のうち、展開先の外を指しうるもの（絶対パス・ドライブの指定・.. の段・\\ の区切り）"""
+    return [
+        n
+        for n in names
+        if n.startswith("/")
+        or "\\" in n
+        or re.match(r"^[A-Za-z]:", n)
+        or ".." in n.rstrip("/").split("/")
+    ]
+
+
+def write_app_zip(src: Path, dest: Path) -> dict:
+    """本体（導入先のフォルダの中身）src を、dest の ZIP にする。中のパスは src からの相対パス（区切りは /）で、中身のない
+    フォルダは、フォルダの項目として入れる。展開先の外を指しうる名前があれば止める。app.json に書く値（ファイルの数・
+    大きさ・SHA-256）を返す"""
+    paths = sorted(src.rglob("*"))
+    files = [p for p in paths if p.is_file()]
+    empty = [p for p in paths if p.is_dir() and not any(p.iterdir())]
+    names = [p.relative_to(src).as_posix() for p in files]
+    folders = [p.relative_to(src).as_posix() + "/" for p in empty]
+    if bad := unsafe_names(names + folders):
+        sys.exit(f"本体の ZIP に、展開先の外を指しうる名前があります：{bad}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in folders:
+            z.writestr(name, b"")
+        for p, name in zip(files, names, strict=True):
+            z.write(p, name)
+    digest = hashlib.sha256()
+    with dest.open("rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return {
+        "files": len(names),
+        "bytes": dest.stat().st_size,
+        "sha256": digest.hexdigest(),
+    }
+
+
+def app_manifest(values: dict) -> str:
+    """app.json の文（バージョンと、本体の ZIP の名前・ファイルの数・大きさ・SHA-256。ASCII だけ）"""
+    return (
+        json.dumps({"version": __version__, "zip": APP_ZIP, **values}, indent=2) + "\n"
+    )
+
+
+def write_package_zip(top: Path, dest: Path) -> None:
+    """外の配布用パッケージ（top。名前は FOLDER）を、dest の ZIP にする。フォルダの項目も入れる。本体の ZIP は圧縮済みなので、
+    圧縮せずに入れる"""
+    app_zip = top / APP_DIR / APP_ZIP
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(top, top.name)
+        for p in sorted(top.rglob("*")):
+            stored = zipfile.ZIP_STORED if p == app_zip else zipfile.ZIP_DEFLATED
+            z.write(p, p.relative_to(top.parent).as_posix(), compress_type=stored)
 
 
 def check_pdfium_dll(site: Path) -> None:
@@ -1144,8 +1165,9 @@ def main(argv: list[str] | None = None) -> None:
                     ["署名の確認で、決まりから外れたものがありました：", *problems]
                 )
             )
-        # windows/ の配置のまま入れる（一番上に入口の .bat、scripts/ に PowerShell のスクリプト）
-        shutil.copytree(ROOT / "windows", base, dirs_exist_ok=True)
+        # windows/ の導入用のファイルを、本体（base。導入先のフォルダになる）と外（outer。ツールの利用者が展開する）に入れる
+        outer = work / "outer" / FOLDER
+        place_windows_files(ROOT / "windows", base, outer)
         make_licenses(
             base,
             site,
@@ -1161,21 +1183,32 @@ def main(argv: list[str] | None = None) -> None:
                 "utf-8-sig"
             )
         )
-        # 最長のパスを測り、README に書き込んでから ZIP にする
+        # licenses と version.txt は、インストールの前にも読めるように、外にも同じものを入れる
+        shutil.copytree(base / LICENSE_DIR, outer / LICENSE_DIR)
+        shutil.copy2(base / VERSION_FILE, outer / VERSION_FILE)
+        (outer / APP_DIR).mkdir()
+        # 外の ZIP の最長のパスを測る（本体の ZIP と app.json の名前も数える。最後の出力に出す）
         longest = max(
-            len(p.relative_to(base.parent).as_posix()) for p in base.rglob("*")
+            len(p.relative_to(outer.parent).as_posix())
+            for p in [
+                *outer.rglob("*"),
+                outer / APP_DIR / APP_ZIP,
+                outer / APP_DIR / APP_JSON,
+            ]
         )
-        for readme in README_FILES:
-            path = base / readme
-            path.write_bytes(
-                set_path_lengths(path.read_bytes().decode("utf-8-sig"), longest).encode(
-                    "utf-8-sig"
-                )
-            )
+        app = write_app_zip(base, outer / APP_DIR / APP_ZIP)
+        (outer / APP_DIR / APP_JSON).write_text(
+            app_manifest(app), "ascii", newline="\r\n"
+        )
         OUT_DIR.mkdir(exist_ok=True)
-        zip_path = shutil.make_archive(str(OUT_DIR / name), "zip", base.parent, FOLDER)
+        zip_path = OUT_DIR / f"{name}.zip"
+        write_package_zip(outer, zip_path)
     size = Path(zip_path).stat().st_size / 1024 / 1024
     print(f"{zip_path}（{size:.0f}MB、ZIP の中の最長のパス {longest}文字）")
+    print(
+        f"本体の ZIP：{FOLDER}/{APP_DIR}/{APP_ZIP}（{app['bytes'] / 1024 / 1024:.0f}MB、ファイル {app['files']}個、"
+        f"SHA-256 {app['sha256']}）"
+    )
     print(
         "python フォルダにコピーした Visual C++ のランタイム："
         + (

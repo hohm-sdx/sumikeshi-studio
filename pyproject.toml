@@ -1,6 +1,6 @@
 [project]
 name = "sumikeshi-studio"
-version = "0.4.0"
+version = "0.4.1"
 description = "スキャンした帳票の、様式で決めた欄を墨消しするツール"
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -56,6 +56,15 @@ pypdfium2 = [
 [build-system]
 requires = ["uv_build>=0.13.6,<0.14"]
 build-backend = "uv_build"
+
+[tool.ruff.lint]
+# 関数の複雑さの検査（分岐の多さ・枝の数・文の数。しきい値は既定のまま）を、標準の検査に足す。対象はツール（src）で、
+# テストと開発のスクリプトは対象にしない
+extend-select = ["C901", "PLR0912", "PLR0915"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["C901", "PLR0912", "PLR0915"]
+"tools/**" = ["C901", "PLR0912", "PLR0915"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -9,7 +9,7 @@
 import dataclasses
 
 import pytest
-from conftest import cached_analyze, needs_sample_scan
+from conftest import cached_analyze, needs_sample_scan, note_shown
 from scan import PHOTO_LONG, PHOTO_SHORT, SAMPLE_SCAN, make_photo, page_image
 from userforms import R8_NAME, bundled, bundled_forms, make_r8
 
@@ -18,14 +18,18 @@ from sumikeshi_studio import analysis, formcheck, forms, imaging, titles
 
 @pytest.fixture(scope="module")
 def year_forms(tmp_path_factory):
-    """令和8年分の様式の題名の語を、年分と帳票の名前をスペースで区切った1行にした組（画面から登録するときの書き方）"""
-    return make_r8(tmp_path_factory.mktemp("year"), ("令和8年分　扶養控除等",))
+    """令和8年分の様式の題名の語を、年分と帳票の名前をスペースで区切った1行にした組（画面から登録するときの書き方）。
+    識別子は、回帰テストの同じ組（regression.FORMSETS）と同じにして、解析を共有する"""
+    return make_r8(
+        tmp_path_factory.mktemp("year"), ("令和8年分　扶養控除等",), "u-r8year"
+    )
 
 
 @pytest.fixture(scope="module")
 def no_year_forms(tmp_path_factory):
-    """令和8年分の様式の題名の語に年分の語がない組（配布用パッケージの扶養控除等申告書の「扶養控除等」と同じ語だけ）"""
-    return make_r8(tmp_path_factory.mktemp("noyear"), ("扶養控除等",))
+    """令和8年分の様式の題名の語に年分の語がない組（配布用パッケージの扶養控除等申告書の「扶養控除等」と同じ語だけ）。
+    識別子は、回帰テストの同じ組と同じにする"""
+    return make_r8(tmp_path_factory.mktemp("noyear"), ("扶養控除等",), "u-r8noyear")
 
 
 def analyze(path, formset):
@@ -42,7 +46,7 @@ def test_title_decides_among_similar_forms(form, expected, year_forms, scan):
     その行は合わない）に決まり、「⚠要確認」は付かない"""
     res = analyze(scan(form), year_forms)
     assert [s.name for s in res.used] == [expected]
-    assert res.note == ""
+    assert note_shown(res) == ""
     assert {s.name for s in res.similar} == {R8_NAME, forms.FUYOU}
     assert len(res.boxes) == 10
 
@@ -52,7 +56,7 @@ def test_sample_scan_is_decided_by_band_title(year_forms):
     """見本のスキャン（令和9年分。題名の上に注意書きがある）も、見本の上の帯で題名を読んで配布用パッケージの様式に決まる"""
     res = cached_analyze(imaging.open_pages(SAMPLE_SCAN)[0], formset=year_forms)
     assert [s.name for s in res.used] == [forms.FUYOU]
-    assert res.note == ""
+    assert note_shown(res) == ""
 
 
 def test_same_length_words_cannot_decide(no_year_forms, scan):
@@ -61,8 +65,13 @@ def test_same_length_words_cannot_decide(no_year_forms, scan):
     res = analyze(scan("2026bun_01"), no_year_forms)
     first, second = (s.name for s in res.similar)
     assert [s.name for s in res.used] == [first]
-    assert res.note == titles.similar_note([first, second])
-    assert res.note.endswith(f"『{first}』で墨消ししました") and len(res.boxes) == 10
+    assert note_shown(res) == (
+        f"様式『{first}』か『{second}』か決められず、『{first}』で墨消ししました"
+    )
+    assert (
+        note_shown(res).endswith(f"『{first}』で墨消ししました")
+        and len(res.boxes) == 10
+    )
 
 
 def test_photo_with_two_papers_keeps_separate_forms(year_forms, tmp_path):
@@ -94,8 +103,8 @@ def test_photo_with_two_papers_keeps_separate_forms(year_forms, tmp_path):
     )
     res = cached_analyze(imaging.open_pages(photo)[0], formset=year_forms)
     assert {s.name for s in res.used} == {forms.FUYOU, forms.HOKEN}
-    assert "帳票が2枚写っています" in res.note
-    assert "決められませんでした" not in res.note
+    assert "帳票が2枚写っています" in note_shown(res)
+    assert "決められませんでした" not in note_shown(res)
 
 
 def _spec(name, words=(), excludes=()):

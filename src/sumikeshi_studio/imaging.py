@@ -3,6 +3,7 @@
 """入力ファイルのページ画像の読み込みと、向き・傾きの補正"""
 
 import ctypes
+import importlib
 import math
 import threading
 from collections.abc import Iterator
@@ -18,7 +19,24 @@ import pypdfium2.raw as pdfium_c
 from PIL import Image, ImageOps
 
 from . import filetypes
-from .i18n import tr
+from .message import TextError
+from .texts import Open
+
+
+def _load_open_plugins() -> None:
+    """開く形式（filetypes.IMAGE_FORMATS）の Pillow の読み方（JpegImagePlugin など）を、先に読み込む
+
+    Image.open は、formats に読み込んでいない形式があると、Pillow のすべての読み方を読み込み（Image.init）、ツールが
+    使わない部品（PIL._webp・PIL._avif）まで読み込むため（スマート アプリ コントロールがオンの PC では、止められて
+    Windows の通知が出る。インストールのときと起動のときの部品の確認は、使わない部品を確かめない）。
+    """
+    for name in filetypes.IMAGE_FORMATS:
+        importlib.import_module(f"PIL.{name.capitalize()}ImagePlugin")
+    if missing := [f for f in filetypes.IMAGE_FORMATS if f not in Image.OPEN]:
+        raise ImportError(f"Pillow cannot open these formats: {missing}")
+
+
+_load_open_plugins()
 
 WORK_DPI = 200  # 検出と墨消しの画面に使う解像度。検出の調整値はこの解像度に合わせてある
 # 記録された解像度から求めた用紙の長辺がこの範囲（インチ。A5〜A3 程度）なら、その解像度を信じる。
@@ -73,12 +91,12 @@ SKEW_FIT_BAND = 2  # 当てはめに使う画素の、直線からの距離（�
 SKEW_FIT_MIN_PIXELS = 50
 
 
-# クリップボードから貼り付けた画像の、画面に出す名前
-CLIPBOARD_NAME = "クリップボードの画像"
+# クリップボードから貼り付けた画像の名前（画面には出さない。様式の画面の用紙の名前は、画像の大きさを入れた文にする）
+CLIPBOARD_NAME = "clipboard"
 
 
-class InputError(Exception):
-    """入力ファイルを開けないときのエラー（利用者に表示する文を持つ）"""
+class InputError(TextError):
+    """入力ファイルを開けないときのエラー（利用者に示す文を、文の型で持つ）"""
 
 
 def _os_error(path: Path, e: OSError) -> InputError | None:
@@ -87,14 +105,9 @@ def _os_error(path: Path, e: OSError) -> InputError | None:
     Windows では、ほかのソフトが書き込み中のファイルを開くと PermissionError になる（ファイルは壊れていない）。
     """
     if isinstance(e, PermissionError):
-        return InputError(
-            tr(
-                "ファイルを読めません（ほかのソフトが使っているか、読む権限がありません）: {name}",
-                name=path.name,
-            )
-        )
+        return InputError(Open.INPUT_PERMISSION(name=path.name))
     if isinstance(e, FileNotFoundError):
-        return InputError(tr("ファイルが見つかりません: {name}", name=path.name))
+        return InputError(Open.INPUT_NOT_FOUND(name=path.name))
     return None
 
 
@@ -129,59 +142,67 @@ class MemoryPage:
 
     rgb: np.ndarray  # RGB の画像
     dpi: float  # 実際の用紙に対する解像度（解像度の情報がないので、長い辺を A4 の長い辺とみなす）
-    name: str = CLIPBOARD_NAME  # 画面に出す名前（memory_page は画面の言語の文にする）
+    name: str = CLIPBOARD_NAME  # 名前（画面には出さない）
     index: int = 0
     zoom: float = 1.0
 
     @property
     def path(self) -> Path:
-        """画面に出す名前（ファイルはない）"""
+        """名前のパス（ファイルはない）"""
         return Path(self.name)
 
 
-def memory_page(rgb: np.ndarray, name: str | None = None) -> MemoryPage:
-    """画像（RGB）を1ページにする。解像度は、写真と同じく長い辺を A4 の長い辺とみなして決める。名前を渡さなければ
-    「クリップボードの画像」（画面の言語の文）"""
+def memory_page(rgb: np.ndarray, name: str = CLIPBOARD_NAME) -> MemoryPage:
+    """画像（RGB）を1ページにする。解像度は、写真と同じく長い辺を A4 の長い辺とみなして決める"""
     return MemoryPage(
-        np.ascontiguousarray(rgb),
-        _physical_dpi(max(rgb.shape[:2]), 0.0),
-        tr(CLIPBOARD_NAME) if name is None else name,
+        np.ascontiguousarray(rgb), _physical_dpi(max(rgb.shape[:2]), 0.0), name
     )
 
 
 def open_pages(path: Path) -> list[SourcePage]:
-    """入力ファイルを調べ、ページの一覧を返す"""
+    """入力ファイル（PDF・画像）のページの一覧を返す（ページの中身は読まない。開けなければ InputError）"""
     suffix = path.suffix.lower()
     if suffix not in filetypes.SUPPORTED_SUFFIXES:
-        raise InputError(tr("この種類のファイルは開けません: {name}", name=path.name))
+        raise InputError(Open.INPUT_UNSUPPORTED(name=path.name))
     if suffix == ".pdf":
-        with PDF_LOCK:
-            try:
-                pdf = _open_pdf(path)
-            except OSError as e:
-                raise (_os_error(path, e) or _pdf_error(path)) from e
-            except Exception as e:
-                raise _pdf_error(path) from e
-            try:
-                if len(pdf) == 0:
-                    raise InputError(tr("ページがありません: {name}", name=path.name))
-                pages = []
-                for i in range(len(pdf)):
-                    try:
-                        pages.append(_pdf_page(path, pdf, i))
-                    except Exception as e:
-                        # 開けてもページの大きさを読めない PDF。InputError にして、一緒に選んだほかのファイルは
-                        # 開けるようにする
-                        raise _page_error(path, i) from e
-                return pages
-            finally:
-                pdf.close()
-    # 複数ページとして扱うのは TIFF だけで、ほかの形式は1枚目だけを開く。形式は拡張子ではなく中身で
-    # 見分ける（Pillow は中身で形式を決める。開く形式は filetypes.IMAGE_FORMATS に限る）。複数の画像を持つ JPEG（MPO 形式）は、2枚目以降に
-    # 小さな補助の画像を持つことがあり、それをページにすると墨消しせずに出力してしまうため。
-    # 解像度は画像ごとに求める（TIFF は大きさの違う画像を持つことがある）。
-    # TIFF の縮小版（サムネイル）と透明のマスクは、ページにしない（ページにすると、どの様式にも類似しないページ
-    # として、墨消しせずに出力してしまうため）。全部がそうなら1枚目だけをページにする
+        return _list_pdf_pages(path)
+    return _list_image_pages(path)
+
+
+def _list_pdf_pages(path: Path) -> list[SourcePage]:
+    """PDF のページの一覧（開けない・ページがない・ページの大きさを読めなければ InputError）"""
+    with PDF_LOCK:
+        try:
+            pdf = _open_pdf(path)
+        except OSError as e:
+            raise (_os_error(path, e) or _pdf_error(path)) from e
+        except Exception as e:
+            raise _pdf_error(path) from e
+        try:
+            if len(pdf) == 0:
+                raise InputError(Open.INPUT_NO_PAGES(name=path.name))
+            pages = []
+            for i in range(len(pdf)):
+                try:
+                    pages.append(_pdf_page(path, pdf, i))
+                except Exception as e:
+                    # 開けてもページの大きさを読めない PDF。InputError にして、一緒に選んだほかのファイルは
+                    # 開けるようにする
+                    raise _page_error(path, i) from e
+            return pages
+        finally:
+            pdf.close()
+
+
+def _list_image_pages(path: Path) -> list[SourcePage]:
+    """画像のファイルのページの一覧（開けなければ InputError）
+
+    複数ページとして扱うのは TIFF だけで、ほかの形式は1枚目だけを開く。形式は拡張子ではなく中身で見分ける（Pillow は
+    中身で形式を決める。開く形式は filetypes.IMAGE_FORMATS に限る）。複数の画像を持つ JPEG（MPO 形式）は、2枚目以降に
+    小さな補助の画像を持つことがあり、それをページにすると墨消しせずに出力してしまうため。解像度は画像ごとに求める
+    （TIFF は大きさの違う画像を持つことがある）。TIFF の縮小版（サムネイル）と透明のマスクは、ページにしない（ページに
+    すると、どの様式にも類似しないページとして、墨消しせずに出力してしまうため）。全部がそうなら1枚目だけをページにする
+    """
     pages = []
     try:
         with Image.open(path, formats=filetypes.IMAGE_FORMATS) as im:
@@ -196,11 +217,10 @@ def open_pages(path: Path) -> list[SourcePage]:
                 pages.append(_image_page(path, 0, im))
     except OSError as e:
         raise (
-            _os_error(path, e)
-            or InputError(tr("画像を開けません: {name}", name=path.name))
+            _os_error(path, e) or InputError(Open.IMAGE_BROKEN(name=path.name))
         ) from e
     except Exception as e:
-        raise InputError(tr("画像を開けません: {name}", name=path.name)) from e
+        raise InputError(Open.IMAGE_BROKEN(name=path.name)) from e
     return pages
 
 
@@ -311,13 +331,7 @@ def _image_pixels(
             width, height = full
         if width * height > MAX_PIXELS:
             # 配列を取る前に止める（解析の依頼の失敗になり、そのページは「処理できません」になる）
-            raise InputError(
-                tr(
-                    "画像が大きすぎます（{width}×{height}画素）",
-                    width=width,
-                    height=height,
-                )
-            )
+            raise InputError(Open.IMAGE_TOO_LARGE(width=width, height=height))
         if shrink < 1 and im.format == "JPEG":
             im.draft(
                 im.mode, (math.ceil(full[0] * shrink), math.ceil(full[1] * shrink))
@@ -457,18 +471,14 @@ def _pdf_error(path: Path) -> InputError:
     try:
         data = path.read_bytes()
     except OSError:
-        return InputError(
-            tr("PDFを開けません（壊れている可能性があります）: {name}", name=path.name)
-        )
+        return InputError(Open.PDF_BROKEN(name=path.name))
     doc = pdfium_c.FPDF_LoadMemDocument64(data, len(data), None)
     if doc:
         pdfium_c.FPDF_CloseDocument(doc)
-        return InputError(tr("ページがありません: {name}", name=path.name))
+        return InputError(Open.INPUT_NO_PAGES(name=path.name))
     if pdfium_c.FPDF_GetLastError() == pdfium_c.FPDF_ERR_PASSWORD:
-        return InputError(tr("パスワード付きのPDFは開けません: {name}", name=path.name))
-    return InputError(
-        tr("PDFを開けません（壊れている可能性があります）: {name}", name=path.name)
-    )
+        return InputError(Open.PDF_PASSWORD(name=path.name))
+    return InputError(Open.PDF_BROKEN(name=path.name))
 
 
 @contextmanager
@@ -551,9 +561,7 @@ def _pdf_page(path: Path, pdf: pdfium.PdfDocument, index: int) -> SourcePage:
 
 def _page_error(path: Path, index: int) -> InputError:
     """PDF の index のページを読めないときの InputError"""
-    return InputError(
-        tr("PDF の{page}ページ目を読めません: {name}", page=index + 1, name=path.name)
-    )
+    return InputError(Open.PDF_PAGE_UNREADABLE(page=index + 1, name=path.name))
 
 
 def _load_page(path: Path, pdf: pdfium.PdfDocument, index: int) -> pdfium.PdfPage:
@@ -625,7 +633,7 @@ def _pdf_parts(path: Path, index: int, stamp: tuple[int, int]) -> PageParts:
             page.close()
 
 
-def _page_parts(page: pdfium.PdfPage) -> PageParts:
+def _page_parts(page: pdfium.PdfPage) -> PageParts:  # noqa: C901, PLR0912  部品を1回たどる中で3つを集める
     """ページの部品（画像・文字・図形・シェーディング・Form XObject）を1回たどって、PageParts を求める（PDF_LOCK を持って
     呼ぶ。page.raw は、page を持っているこの関数の中だけで使う）
 

@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Hideki Ohmura
 # SPDX-License-Identifier: AGPL-3.0-only
-"""ページの解析を解析のプロセスに頼む仕組み（workers.Analyzer）のテスト（表示なしで動かす）
+"""ページの解析を解析のプロセスに頼む仕組み（backend.Analyzer）のテスト（表示なしで動かす）
 
 依頼の順と取り消しは、解析の代わりの関数をスレッドで動かして確かめる。結果の受け渡し・エラーの届き方・
 解析のプロセスが終わったときの続け方は、本物の解析のプロセスで確かめる。
@@ -12,14 +12,14 @@ import pickle
 import signal
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import nativecrash
 import numpy as np
 import pytest
-from conftest import BreakingPool, cached_analyze
+from conftest import BreakingPool, cached_analyze, note_shown, shown
 from userforms import bundled_forms, write_form
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -29,6 +29,7 @@ QtWidgets = pytest.importorskip(
 
 from sumikeshi_studio import (
     analysis,
+    backend,
     crashlog,
     export,
     formstore,
@@ -36,9 +37,11 @@ from sumikeshi_studio import (
     imaging,
     ocr,
     pipeline,
+    texts,
     workers,
 )
 from sumikeshi_studio.analysis import AnalysisJob
+from sumikeshi_studio.review import FailureKind
 
 FIELDS = 10  # 扶養控除等申告書 令和9年分の型にある個人番号欄の数
 
@@ -70,8 +73,8 @@ def fake_analyzer(monkeypatch, processes, pool=ThreadPoolExecutor):
     BrokenProcessPool を出す。"crash_now" は、gate を待たずに毎回出す。届いた (番号, ページ, 結果, エラー) は
     received に入る。
     """
-    monkeypatch.setenv(workers.ENV_PROCESSES, str(processes))
-    monkeypatch.setattr(workers, "new_executor", pool)
+    monkeypatch.setenv(backend.ENV_PROCESSES, str(processes))
+    monkeypatch.setattr(backend, "new_executor", pool)
     monkeypatch.setattr(analysis, "prepare", os.getpid)
     calls, gate = [], threading.Event()
 
@@ -85,19 +88,25 @@ def fake_analyzer(monkeypatch, processes, pool=ThreadPoolExecutor):
         if source == "broken":
             raise ValueError("壊れたページ")
         if source == "no_template":
-            raise formstore.FormError("様式「住宅」の見本の画像を読めません。（パス）")
+            raise formstore.FormError(
+                texts.Forms.TEMPLATE_IMAGE_UNREADABLE(name="住宅", path="パス")
+            )
         return f"{source} の結果"
 
     monkeypatch.setattr(pipeline, "analyze", analyze)
-    a = workers.Analyzer()
+    a = backend.Analyzer(workers.screen_owner())
     a.start().result()
     # 解析のプロセスの数だけ頼んだ準備がすべて終わるのを待つ（準備も、途中で終わったときに同時に動いていた処理に数える）
     end = time.time() + 30
-    while a.live:
+    while a.ledger.live:
         time.sleep(0.01)
         assert time.time() < end, "準備が終わらなかった"
     received = []
-    a.page_done.connect(lambda *args: received.append(args))
+    a.page_done.connect(
+        lambda token, index, result, failure: received.append(
+            (token, index, result, shown(failure))
+        )
+    )
     return a, calls, gate, received
 
 
@@ -130,10 +139,11 @@ def test_preloader_tells_part_blocked_by_application_control(qapp):
             )
 
     got = []
-    pre = workers.Preloader(Blocked())
+    pre = backend.Preloader(workers.screen_owner(), Blocked())
     pre.done.connect(got.append)
-    pre.run()  # 裏のスレッドを立てずに、このスレッドで動かす
-    first, second = got[0].split("\n")
+    pre.run()  # 裏のスレッドを立てずに、このスレッドで動かす（done は、画面のスレッドで後で出す）
+    wait_for(qapp, lambda: got, sec=30)
+    first, second = shown(got[0]).split("\n")
     assert first.startswith(
         "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（cv2）を止めました。"
     )
@@ -145,7 +155,8 @@ def test_preloader_tells_part_blocked_by_application_control(qapp):
     i18n.set_language(i18n.EN)
     got.clear()
     pre.run()
-    first, second = got[0].split("\n")
+    wait_for(qapp, lambda: got, sec=30)
+    first, second = shown(got[0]).split("\n")
     assert first == (
         "Windows Smart App Control (or your organization's application control) blocked a component of the tool "
         "(cv2). Extract the ZIP of the package and run install.bat to see the names of the blocked components. "
@@ -154,12 +165,132 @@ def test_preloader_tells_part_blocked_by_application_control(qapp):
     assert second.startswith("(ImportError: DLL load failed while importing cv2: ")
 
 
+def test_preloader_checks_parts_before_starting_analysis(qapp, monkeypatch):
+    """起動の準備は、解析のプロセスを立ち上げる前に、署名のない部品を確かめる（nativecheck.check_at_start）。読み込み
+    直す前の文は progress で、上限まで止められたときの文は done で、画面のスレッドで知らせ、解析のプロセスは立ち上げない。
+    確かめる処理が例外で終わったときは、記録に残して、起動の準備を続ける"""
+
+    class Analyzer:
+        started = 0
+
+        def start(self):
+            self.started += 1
+            raise RuntimeError("試験の立ち上げ")
+
+    blocked = texts.Common.RESTART_LATER
+
+    def check(say):
+        say(texts.Common.PARTS_RETRYING(count=2, attempt=1))
+        return blocked
+
+    analyzer = Analyzer()
+    got, progress = [], []
+    pre = backend.Preloader(workers.screen_owner(), analyzer, check)
+    pre.done.connect(got.append)
+    pre.progress.connect(progress.append)
+    pre.run()
+    wait_for(qapp, lambda: got, sec=30)
+    assert got == [blocked] and analyzer.started == 0
+    assert [shown(t) for t in progress] == [
+        "Windows に止められた部品（2個）を、読み込み直しています（1回目）…"
+    ]
+
+    def broken(say):
+        raise OSError("試験の確認の失敗")
+
+    reported = []
+    monkeypatch.setattr(crashlog, "report_unexpected", reported.append)
+    got.clear()
+    pre = backend.Preloader(workers.screen_owner(), analyzer, broken)
+    pre.done.connect(got.append)
+    pre.run()
+    wait_for(qapp, lambda: got, sec=30)
+    assert analyzer.started == 1
+    assert [type(e).__name__ for e in reported] == ["OSError", "RuntimeError"]
+    assert shown(got[0]) == "RuntimeError: 試験の立ち上げ"
+
+
+def test_preloader_tells_psutil_blocked_after_check(qapp, monkeypatch):
+    """起動のときの部品の確認の後に psutil の部品を止められたときも、起動の準備の失敗として、何が起きたか分かる文を示す
+    （画面のプロセスで psutil を初めて読み込むのは、解析のプロセスの数を決めるとき（backend.process_count）で、起動の
+    準備の中）"""
+
+    def blocked():
+        raise ImportError(
+            "DLL load failed while importing _psutil_windows: "
+            "アプリケーション制御ポリシーによってこのファイルがブロックされました。"
+        )
+
+    monkeypatch.setattr(backend, "process_count", blocked)
+    monkeypatch.setattr(crashlog, "report_unexpected", lambda e: None)
+    owner = workers.screen_owner()
+    got = []
+    pre = backend.Preloader(owner, backend.Analyzer(owner), lambda say: None)
+    pre.done.connect(got.append)
+    pre.run()
+    wait_for(qapp, lambda: got, sec=30)
+    assert shown(got[0]).startswith(
+        "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（_psutil_windows）を"
+        "止めました。"
+    )
+
+
+def test_session_tells_retrying_text_until_preloaded(qapp, monkeypatch):
+    """起動の準備で読み込み直しているあいだは、Session.preparing にその文を持ち、preparing_changed で知らせる。準備が
+    終わったら None に戻す。部品が通ったら、解析のプロセスの準備が終わる前に None に戻す"""
+    from sumikeshi_studio import nativecheck
+
+    retry = texts.Common.PARTS_RETRYING(count=1, attempt=1)
+
+    def check(say):
+        say(retry)
+        return texts.Common.RESTART_LATER
+
+    monkeypatch.setattr(nativecheck, "check_at_start", check)
+    session = backend.Session(workers.screen_owner())
+    seen, ready = [], []
+    session.preparing_changed.connect(lambda text: seen.append(session.preparing))
+    session.ready_changed.connect(ready.append)
+    session.start()
+    wait_for(qapp, lambda: ready, sec=30)
+    session.shutdown()
+    assert seen == [retry]
+    assert session.preparing is None and session.error == texts.Common.RESTART_LATER
+
+    def passed(say):
+        say(retry)
+
+    cleared = threading.Event()
+
+    class Analyzer:  # 解析のプロセスの準備は、部品が通った後の文を受け取るまで終わらない
+        def start(self):
+            assert cleared.wait(30)
+            future = Future()
+            future.set_result(None)
+            return future
+
+    def note(text):
+        seen.append(session.preparing)
+        if text is None:
+            cleared.set()
+
+    seen.clear()
+    ready.clear()
+    session = backend.Session(workers.screen_owner(), passed)
+    session.analyzer = Analyzer()
+    session.preparing_changed.connect(note)
+    session.ready_changed.connect(ready.append)
+    session.start()
+    wait_for(qapp, lambda: ready, sec=30)
+    assert seen == [retry, None] and ready == [None]
+
+
 def test_process_count(monkeypatch):
     """論理 CPU が4つ以上で、空きメモリが2GB以上なら2つ（2GB ちょうどで2つ、それより1バイトでも少なければ1つ）。
     環境変数で指定もできる"""
     import psutil
 
-    monkeypatch.delenv(workers.ENV_PROCESSES, raising=False)
+    monkeypatch.delenv(backend.ENV_PROCESSES, raising=False)
     memory = psutil.virtual_memory()
     for cpus, available, want in [(8, 2 << 30, 2), (8, (2 << 30) - 1, 1),
                                   (4, 2 << 30, 2), (3, 8 << 30, 1),
@@ -168,9 +299,9 @@ def test_process_count(monkeypatch):
         monkeypatch.setattr(
             psutil, "virtual_memory", lambda a=available: memory._replace(available=a)
         )
-        assert workers.process_count() == want
-    monkeypatch.setenv(workers.ENV_PROCESSES, "1")
-    assert workers.process_count() == 1
+        assert backend.process_count() == want
+    monkeypatch.setenv(backend.ENV_PROCESSES, "1")
+    assert backend.process_count() == 1
 
 
 def test_new_jobs_go_before_waiting_jobs(fake, qapp):
@@ -178,7 +309,9 @@ def test_new_jobs_go_before_waiting_jobs(fake, qapp):
     a, calls, gate, received = fake
     a.submit(1, [job(0), job(1), job(2)])
     wait_for(qapp, lambda: calls == ["p0"])
-    assert len(a.queue) == 2  # 解析のプロセスには1件ずつ出し、残りは画面の側で待たせる
+    assert (
+        len(a.dispatch.queue) == 2
+    )  # 解析のプロセスには1件ずつ出し、残りは画面の側で待たせる
     a.submit(1, [job(9, turns=1)])
     gate.set()
     wait_for(qapp, lambda: len(received) == 4)
@@ -217,7 +350,7 @@ def test_two_pages_are_analyzed_at_once(fake2, qapp):
     a, calls, gate, received = fake2
     a.submit(1, [job(0), job(1), job(2), job(3)])
     wait_for(qapp, lambda: sorted(calls) == ["p0", "p1"])
-    assert len(a.queue) == 2
+    assert len(a.dispatch.queue) == 2
     gate.set()
     wait_for(qapp, lambda: len(received) == 4)
     assert sorted(index for _, index, _, _ in received) == [0, 1, 2, 3]
@@ -235,14 +368,73 @@ def test_limit_to_one_restarts_with_one_process_after_running_work(fake2, qapp):
         lambda: (gate.wait(30), "描き直し")[1], callback=lambda r, e: drawn.append(r)
     )
     a.limit_to_one()
-    assert (a.processes, a.shrinking, a.executor) == (1, True, old)
+    # 立ち上げ直すまでは、前の組に出した2ページと call を、動いている数に入れる
+    assert (a.dispatch.processes, a.dispatch.shrinking, a.executor) == (1, True, old)
+    assert (a.dispatch.running, a.dispatch.calling) == (2, 1)
     gate.set()
     wait_for(qapp, lambda: len(received) == 5 and drawn)
     assert drawn == ["描き直し"]
-    assert a.executor is not old and not a.shrinking and a.processes == 1
+    assert (
+        a.executor is not old and not a.dispatch.shrinking and a.dispatch.processes == 1
+    )
     assert sorted(index for _, index, _, _ in received) == [0, 1, 2, 3, 4]
     a.limit_to_one()  # 1つのときは何もしない
-    assert not a.shrinking
+    assert not a.dispatch.shrinking
+
+
+def test_limit_to_one_waits_for_running_work_then_analyzes_one_at_a_time(
+    qapp, monkeypatch
+):
+    """メモリが少ない状態に切り替えると、解析中のページと call で出した処理が終わるまでは、解析のプロセスを作り直さず、
+    新しい依頼も出さない。終わってから解析のプロセスを1つで作り直し、残りのページを1ページずつ解析する。依頼は
+    落とさない（作った解析のプロセスの組の数と、同時に動いた解析の数で確かめる）"""
+    made = []
+
+    def pool(n):
+        made.append(n)
+        return ThreadPoolExecutor(n)
+
+    a, calls, gate, received = fake_analyzer(monkeypatch, 2, pool)
+    fake = pipeline.analyze
+    lock = threading.Lock()
+    active = [0]
+    seen = []  # (その時点で作った組の数, 同時に動いていた解析の数)
+
+    def counted(*args, **kwargs):
+        with lock:
+            active[0] += 1
+            seen.append((len(made), active[0]))
+        try:
+            return fake(*args, **kwargs)
+        finally:
+            with lock:
+                active[0] -= 1
+
+    monkeypatch.setattr(pipeline, "analyze", counted)
+    try:
+        a.submit(1, [job(i) for i in range(5)])
+        wait_for(qapp, lambda: sorted(calls) == ["p0", "p1"])
+        drawn = []
+        a.call(
+            lambda: (gate.wait(30), "描き直し")[1],
+            callback=lambda r, e: drawn.append(r),
+        )
+        a.limit_to_one()
+        for _ in range(30):
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert made == [2] and sorted(calls) == ["p0", "p1"]
+        gate.set()
+        wait_for(qapp, lambda: len(received) == 5 and drawn)
+        assert made == [2, 1] and drawn == ["描き直し"]
+        assert sorted(index for _, index, _, _ in received) == [0, 1, 2, 3, 4]
+        assert all(failure == "" for _, _, _, failure in received)
+        # 作り直した後は、1ページずつ解析した
+        after = [n_active for n_made, n_active in seen if n_made == 2]
+        assert len(after) == 3 and max(after) == 1
+    finally:
+        gate.set()
+        a.shutdown()
 
 
 def test_page_is_retried_once_when_process_ends(fake, qapp):
@@ -254,7 +446,7 @@ def test_page_is_retried_once_when_process_ends(fake, qapp):
     assert calls == ["crash_once", "crash_once", "crash", "crash", "p2"]
     assert received == [
         (1, 0, "crash_once の結果", ""),
-        (1, 1, None, workers.CRASHED),
+        (1, 1, None, shown(texts.Common.ANALYSIS_CRASHED)),
         (1, 2, "p2 の結果", ""),
     ]
 
@@ -277,13 +469,13 @@ def test_page_crashing_process_does_not_fail_page_analyzed_with_it(qapp, monkeyp
         got = {index: (result, error) for _, index, result, error in received}
         assert got == {
             0: ("p0 の結果", ""),
-            1: (None, workers.CRASHED),
+            1: (None, shown(texts.Common.ANALYSIS_CRASHED)),
             2: ("p2 の結果", ""),
             3: ("p3 の結果", ""),
         }
         # crash_now は、p0 と同時の1回（数えない）と、1ページずつの2回。p0 は、巻き込まれた1回と1ページずつの1回
         assert (calls.count("crash_now"), calls.count("p0")) == (3, 2)
-        assert not a.alone_running and not a.queue and not a.together
+        assert not a.dispatch.sent and not a.dispatch.queue and not a.ledger.together
     finally:
         gate.set()
         a.shutdown()
@@ -297,9 +489,9 @@ def test_page_crashing_process_alone_is_counted_at_once(qapp, monkeypatch):
         gate.set()
         a.submit(1, [job(0, "crash_now")])
         wait_for(qapp, lambda: len(received) == 1)
-        assert received == [(1, 0, None, workers.CRASHED)]
+        assert received == [(1, 0, None, shown(texts.Common.ANALYSIS_CRASHED))]
         assert calls == ["crash_now", "crash_now"]
-        assert not a.live and not a.ended and not a.together
+        assert not a.ledger.live and not a.ledger.ended and not a.ledger.together
     finally:
         a.shutdown()
 
@@ -322,10 +514,10 @@ class FailOnceAfterRestart(BreakingPool):
         return super().submit(fn, *args)
 
 
-def test_failure_to_submit_does_not_stop_analysis(qapp, monkeypatch):
+def test_failure_to_submit_does_not_stop_analysis(qapp, monkeypatch, capsys):
     """依頼を解析のプロセスに出せなかった（解析のプロセスを起動できないなど）ページは、その理由で「処理できません」に
     なり、残りのページと後から出した依頼の解析は続く（1ページずつのやり直しを出せなかったときも、ほかの依頼を
-    止めたままにしない）"""
+    止めたままにしない）。想定外の例外なので、理由は汎用の文にし、元の例外の経過は、受け取った所で1回だけ記録に残す"""
     FailOnceAfterRestart.made = 0
     a, _, gate, received = fake_analyzer(monkeypatch, 1, FailOnceAfterRestart)
     try:
@@ -335,11 +527,14 @@ def test_failure_to_submit_does_not_stop_analysis(qapp, monkeypatch):
         a.submit(2, [job(5)])
         wait_for(qapp, lambda: len(received) == 3, sec=20)
         assert received == [
-            (1, 0, None, "OSError: プロセスを起動できない"),
+            (1, 0, None, "想定していないエラーが起きました（OSError）。"),
             (1, 1, "p1 の結果", ""),
             (2, 5, "p5 の結果", ""),
         ]
-        assert not a.alone_running and a.running == 0
+        assert capsys.readouterr().err.count("OSError: プロセスを起動できない") == 1
+        assert (
+            not a.dispatch.sent
+        )  # 出せなかった依頼も、結果を受け取ったら一覧に残らない
     finally:
         a.shutdown()
 
@@ -349,7 +544,7 @@ def test_alone_job_waits_until_other_work_ends(fake2, qapp):
     a, calls, gate, received = fake2
     a.submit(1, [job(0)])
     a.submit(1, [dataclasses.replace(job(1), alone=True)])
-    assert (a.running, [j.index for _, j in a.queue]) == (1, [1])
+    assert (a.dispatch.running, [j.index for _, j in a.dispatch.queue]) == (1, [1])
     gate.set()
     wait_for(qapp, lambda: len(received) == 2)
     gate.clear()
@@ -358,7 +553,7 @@ def test_alone_job_waits_until_other_work_ends(fake2, qapp):
         lambda: (gate.wait(30), "描き直し")[1], callback=lambda r, e: drawn.append(r)
     )
     a.submit(1, [dataclasses.replace(job(2), alone=True)])
-    assert (a.running, [j.index for _, j in a.queue]) == (0, [2])
+    assert (a.dispatch.running, [j.index for _, j in a.dispatch.queue]) == (0, [2])
     gate.set()
     wait_for(qapp, lambda: len(received) == 3 and drawn)
     assert calls == ["p0", "p1", "p2"]
@@ -369,7 +564,7 @@ def test_nothing_else_is_submitted_while_alone_job_runs(fake2, qapp):
     a, calls, gate, received = fake2
     a.submit(1, [dataclasses.replace(job(0), alone=True)])
     a.submit(1, [job(1)])
-    assert (a.running, [j.index for _, j in a.queue]) == (1, [1])
+    assert (a.dispatch.running, [j.index for _, j in a.dispatch.queue]) == (1, [1])
     gate.set()
     wait_for(qapp, lambda: len(received) == 2)
     assert calls == ["p0", "p1"]
@@ -387,17 +582,60 @@ def test_crash_in_call_is_not_blamed_on_page(qapp, monkeypatch):
     try:
         a.submit(1, [job(0)])
         wait_for(qapp, lambda: calls == ["p0"])
-        a.call(crash, callback=lambda r, e: errors.append(str(e)))
+        a.call(crash, callback=lambda r, e: errors.append(shown(e.text)))
         wait_for(qapp, lambda: calls.count("p0") == 2 and errors)
-        a.call(crash, callback=lambda r, e: errors.append(str(e)))
+        a.call(crash, callback=lambda r, e: errors.append(shown(e.text)))
         time.sleep(0.3)  # 解析のプロセスは空いているが、出さない
         qapp.processEvents()
-        assert (a.calling, len(a.waiting_calls), len(errors)) == (0, 1, 1)
+        assert (a.dispatch.calling, len(a.dispatch.waiting_calls), len(errors)) == (
+            0,
+            1,
+            1,
+        )
         gate.set()
         wait_for(qapp, lambda: received and len(errors) == 2)
         assert received == [(1, 0, "p0 の結果", "")]
-        assert errors == [workers.CRASHED] * 2
+        assert errors == [shown(texts.Common.ANALYSIS_CRASHED)] * 2
         assert calls.count("p0") == 2
+    finally:
+        gate.set()
+        a.shutdown()
+
+
+def test_work_of_ended_executor_counts_until_results_are_received(qapp, monkeypatch):
+    """解析のプロセスが途中で終わっても、終わった組に出していた解析の依頼と call は、画面のスレッドが結果を受け取る
+    までは、動いている数に入れる（そのあいだに頼んだ依頼は、解析のプロセスの数を超えて出さない）。作り直すのは、結果を
+    受け取ったとき。巻き込まれたページは1ページずつ解析し直し、後から頼んだ依頼も解析する"""
+    # 2ページが gate を待っているあいだも call が動くように、executor のスレッドは解析のプロセスの数より1つ多くする
+    a, calls, gate, received = fake_analyzer(
+        monkeypatch, 2, lambda n: BreakingPool(n + 1)
+    )
+    errors = []
+    try:
+        a.submit(1, [job(0), job(1)])
+        wait_for(qapp, lambda: sorted(calls) == ["p0", "p1"])
+        old = a.executor
+        a.call(crash, callback=lambda r, e: errors.append(shown(e.text)))
+        # 画面のスレッドの処理を進めずに、終わった組の処理がすべて失敗で終わるのを待つ
+        end = time.time() + 30
+        while a.ledger.live:
+            time.sleep(0.01)
+            assert time.time() < end, "終わった組の処理が終わらなかった"
+        assert (a.dispatch.running, a.dispatch.calling, a.executor) == (2, 1, old)
+        a.submit(1, [job(2)])
+        assert [j.index for _, j in a.dispatch.queue] == [2]
+        gate.set()
+        wait_for(qapp, lambda: len(received) == 3 and errors)
+        assert a.executor is not old and errors == [
+            shown(texts.Common.ANALYSIS_CRASHED)
+        ]
+        assert sorted(received) == [
+            (1, 0, "p0 の結果", ""),
+            (1, 1, "p1 の結果", ""),
+            (1, 2, "p2 の結果", ""),
+        ]
+        assert calls[2:] == ["p0", "p1", "p2"]
+        assert not a.dispatch.sent
     finally:
         gate.set()
         a.shutdown()
@@ -428,13 +666,13 @@ def test_crash_in_export_is_not_blamed_on_page(qapp, monkeypatch):
 
 def test_error_of_one_page_does_not_stop_the_rest(fake, qapp):
     """1ページのエラーは、そのページのエラーとして届き、残りのページの解析は続く。様式の型の画像を読めない
-    ときは、文だけを届ける"""
+    ときは、文だけを届ける。想定外の例外は、型の名前だけを入れた汎用の文を届ける"""
     a, _, gate, received = fake
     gate.set()
     a.submit(1, [job(0, "broken"), job(1, "no_template"), job(2)])
     wait_for(qapp, lambda: len(received) == 3)
     assert received == [
-        (1, 0, None, "ValueError: 壊れたページ"),
+        (1, 0, None, "想定していないエラーが起きました（ValueError）。"),
         (1, 1, None, "様式「住宅」の見本の画像を読めません。（パス）"),
         (1, 2, "p2 の結果", ""),
     ]
@@ -451,6 +689,38 @@ def test_input_error_is_told_without_class_name(fake, qapp, monkeypatch):
     a.submit(1, [job(0)])
     wait_for(qapp, lambda: received, sec=20)
     assert received == [(1, 0, None, "PDF の1ページ目を読めません: bad.pdf")]
+
+
+def test_failure_of_records_only_unexpected_error(capsys):
+    """解析と出力の失敗：想定外の例外（文を持たない例外）は、型の名前だけを入れた汎用の文（日本語と英語）にし、経過を
+    記録（エラーの出力）に1回だけ出す。文を持つ例外は、その文にし、記録に出さない"""
+
+    def broken():
+        raise KeyError("内部の値")
+
+    try:
+        broken()
+    except KeyError as e:
+        failure = backend.failure_of(e)
+    assert failure.kind is FailureKind.OTHER
+    assert shown(failure) == "想定していないエラーが起きました（KeyError）。"
+    i18n.set_language(i18n.EN)
+    try:
+        assert shown(failure) == "An unexpected error occurred (KeyError)."
+    finally:
+        i18n.set_language(i18n.JA)
+    err = capsys.readouterr().err
+    assert err.count("Traceback") == 1 and "in broken" in err
+    assert err.count("KeyError: '内部の値'") == 1
+    failure = backend.failure_of(
+        imaging.InputError(texts.Open.INPUT_NOT_FOUND(name="a.pdf"))
+    )
+    assert failure.kind is FailureKind.INPUT
+    assert shown(failure) == "ファイルが見つかりません: a.pdf"
+    failure = backend.failure_of(export.ExportError(texts.Export.COMPRESS_FAILED))
+    assert failure.kind is FailureKind.OTHER
+    assert shown(failure) == "画像の圧縮に失敗しました"
+    assert capsys.readouterr().err == ""
 
 
 def test_crashing_page_is_not_retried_forever_with_redraw(qapp, monkeypatch):
@@ -490,7 +760,10 @@ def test_crashing_page_is_not_retried_forever_with_redraw(qapp, monkeypatch):
             qapp.processEvents()
             time.sleep(0.01)
         got = {index: error for _, index, _, error in received}
-        assert got == {0: workers.CRASHED, 1: ""}, (calls.count("slow_crash"), draws)
+        assert got == {0: shown(texts.Common.ANALYSIS_CRASHED), 1: ""}, (
+            calls.count("slow_crash"),
+            draws,
+        )
         assert calls.count("slow_crash") <= 3
     finally:
         a.shutdown()
@@ -522,7 +795,7 @@ def test_alone_job_crashing_with_export_counts_as_retry(qapp, monkeypatch):
         assert masking.wait(10)
         gate.set()  # 墨消しと同時に落ちる
         wait_for(qapp, lambda: received, sec=20)
-        assert received == [(1, 0, None, workers.CRASHED)]
+        assert received == [(1, 0, None, shown(texts.Common.ANALYSIS_CRASHED))]
         assert calls.count("crash") == 2
         assert isinstance(exported[0], BrokenProcessPool)
     finally:
@@ -535,7 +808,7 @@ def test_job_from_before_clear_is_not_retried(fake, qapp, monkeypatch):
     """開き直して待っている依頼を取り消した（clear）後に、解析中だった前のファイルのページで解析のプロセスが落ちても、
     そのページをやり直さず、新しいファイルのページを先に解析する"""
     a, calls, gate, received = fake
-    monkeypatch.setenv(workers.ENV_PROCESSES, "1")
+    monkeypatch.setenv(backend.ENV_PROCESSES, "1")
     a.submit(1, [job(0, "crash"), job(1)])
     wait_for(qapp, lambda: calls == ["crash"])
     a.clear()
@@ -558,10 +831,10 @@ def test_start_fails_when_second_preparation_cannot_be_submitted(qapp, monkeypat
                 raise OSError("プロセスを起動できない")
             return super().submit(fn, *args)
 
-    monkeypatch.setenv(workers.ENV_PROCESSES, "2")
-    monkeypatch.setattr(workers, "new_executor", FailSecond)
+    monkeypatch.setenv(backend.ENV_PROCESSES, "2")
+    monkeypatch.setattr(backend, "new_executor", FailSecond)
     monkeypatch.setattr(analysis, "prepare", os.getpid)
-    a = workers.Analyzer()
+    a = backend.Analyzer(workers.screen_owner())
     try:
         with pytest.raises(OSError, match="プロセスを起動できない"):
             a.start().result(timeout=10)
@@ -600,7 +873,7 @@ def test_crash_of_page_and_call_restarts_process_once(qapp, monkeypatch):
     try:
         a.submit(1, [job(0)])
         wait_for(qapp, lambda: calls == ["p0"])
-        a.call(crash, callback=lambda r, e: errors.append(str(e)))
+        a.call(crash, callback=lambda r, e: errors.append(shown(e.text)))
         wait_for(qapp, lambda: errors and calls.count("p0") == 2)
         gate.set()
         wait_for(qapp, lambda: received)
@@ -637,6 +910,96 @@ def test_crash_in_export_restarts_process_before_next_export(qapp, monkeypatch):
         a.shutdown()
 
 
+def in_thread(qapp, fn, timeout=10.0):
+    """fn を別のスレッドで動かし、終わるまで画面のスレッドの処理（作り直しなど）を進める。(結果, 例外) を返す。
+    qapp が None なら、画面のスレッドの処理を進めずに、終わるのを待つ"""
+    got = {}
+
+    def run():
+        try:
+            got["result"] = fn()
+        except BaseException as e:  # noqa: BLE001  呼んだ側に返す
+            got["error"] = e
+
+    th = threading.Thread(target=run)
+    th.start()
+    end = time.time() + timeout
+    while th.is_alive() and time.time() < end:
+        if qapp is not None:
+            qapp.processEvents()
+        time.sleep(0.01)
+    th.join(1)
+    assert not th.is_alive(), "終わらなかった"
+    return got.get("result"), got.get("error")
+
+
+def test_masker_waits_for_new_process_when_previous_export_ended(qapp, monkeypatch):
+    """出力の墨消しで解析のプロセスが終わった直後に、次のファイルの墨消しを出すとき、画面のスレッドが作り直す前の
+    解析のプロセスを受け取っていても、作り直すのを待って、作り直した解析のプロセスで墨消しする（出力のスレッドでは
+    墨消ししない）"""
+    a, _calls, gate, _received = fake_analyzer(monkeypatch, 1, BreakingPool)
+    threads = []
+
+    def mask_page(job):
+        if job == "落とすページ":
+            raise BrokenProcessPool("解析のプロセスが終わった")
+        threads.append(threading.current_thread().name)
+        return f"{job} を墨消しした"
+
+    monkeypatch.setattr(analysis, "mask_page", mask_page)
+    try:
+        old = a.executor
+        # 墨消しを出した後に終わったときは、作り直しを待たずに BrokenProcessPool になる。画面のスレッドの処理を
+        # 進めずに流し、作り直しを、次のファイルの墨消しの関数を受け取った後にする
+        _, error = in_thread(None, lambda: list(a.masker()(["落とすページ"])))
+        assert isinstance(error, BrokenProcessPool)
+        # 画面のスレッドの作り直しを進める前に、次のファイルの墨消しの関数を受け取る（終わった解析のプロセスのまま）
+        assert a.executor is old
+        masker = a.masker()
+        result, error = in_thread(qapp, lambda: list(masker(["次のページ"])))
+        assert error is None and result == ["次のページ を墨消しした"]
+        assert a.executor is not old and a.executor is not None
+        assert all(name.startswith("ThreadPoolExecutor") for name in threads)
+    finally:
+        gate.set()
+        a.shutdown()
+
+
+def test_masker_gives_up_when_process_is_not_restarted(qapp, monkeypatch):
+    """出力の墨消しを出すときに解析のプロセスが終わっていて、RESTART_WAIT 秒待っても作り直されないとき（作り直しに
+    失敗したとき）と、解析のプロセスを止めた後は、墨消しせずに NotRestarted で知らせる"""
+    a, _calls, gate, _received = fake_analyzer(monkeypatch, 1, BreakingPool)
+
+    def mask_page(job):
+        if job == "落とすページ":
+            raise BrokenProcessPool("解析のプロセスが終わった")
+        return f"{job} を墨消しした"
+
+    monkeypatch.setattr(analysis, "mask_page", mask_page)
+    monkeypatch.setattr(backend, "RESTART_WAIT", 0.3)
+
+    def cannot_start(processes):
+        raise RuntimeError("起動できない")
+
+    try:
+        old = a.executor
+        # 墨消しを出した後に終わったときは、作り直しを待たずに BrokenProcessPool になる。画面のスレッドの処理を
+        # 進めずに流し、作り直しを、次のファイルの墨消しの関数を受け取った後にする
+        _, error = in_thread(None, lambda: list(a.masker()(["落とすページ"])))
+        assert isinstance(error, BrokenProcessPool)
+        monkeypatch.setattr(backend, "new_executor", cannot_start)
+        masker = a.masker()
+        start = time.time()
+        _, error = in_thread(qapp, lambda: list(masker(["次のページ"])))
+        assert isinstance(error, backend.NotRestarted)
+        assert time.time() - start >= 0.3 and a.executor is old
+    finally:
+        gate.set()
+        a.shutdown()
+    # 止めた後は、墨消しの関数を返さない（出力のスレッドは、残りのファイルを出力しない）
+    assert a.executor is None and a.masker() is None
+
+
 def test_export_masking_moves_to_new_process_after_limit_to_one(qapp, monkeypatch):
     """出力のスレッドが墨消しする関数（masker）を受け取った後、最初の墨消しを出す前に、解析のプロセスを1つに減らして
     作り直しても、そのファイルは、作り直した解析のプロセスで墨消しする"""
@@ -653,21 +1016,35 @@ def test_export_masking_moves_to_new_process_after_limit_to_one(qapp, monkeypatc
         a.shutdown()
 
 
-def test_export_masking_uses_language_of_screen(qapp, monkeypatch):
-    """出力でページを墨消しする処理も、ほかの依頼と同じく、画面の言語を解析のプロセスに渡す（analysis.call_in）"""
-    a, _calls, gate, _received = fake_analyzer(monkeypatch, 1)
-    monkeypatch.setattr(analysis, "mask_page", lambda job: i18n.language())
+def test_export_after_limit_to_one_restarts_one_process(qapp, monkeypatch):
+    """解析のプロセスを1つに減らした後に、出力の墨消しで解析のプロセスが終わっても、1つの解析のプロセスで作り直して、
+    次のファイルの墨消しを続ける"""
+    made = []
+
+    def pool(n):
+        made.append(n)
+        return BreakingPool(n)
+
+    a, _calls, gate, _received = fake_analyzer(monkeypatch, 2, pool)
+
+    def mask_page(job):
+        if job == "落とすページ":
+            raise BrokenProcessPool("解析のプロセスが終わった")
+        return f"{job} を墨消しした"
+
+    monkeypatch.setattr(analysis, "mask_page", mask_page)
     try:
-        i18n.set_language(i18n.JA)
+        a.limit_to_one()
+        assert made == [2, 1]
+        # 墨消しを出した後に終わったときは、作り直しを待たずに BrokenProcessPool になる。画面のスレッドの処理を
+        # 進めずに流し、作り直しを、次のファイルの墨消しの関数を受け取った後にする
+        _, error = in_thread(None, lambda: list(a.masker()(["落とすページ"])))
+        assert isinstance(error, BrokenProcessPool)
         masker = a.masker()
-        i18n.set_language(i18n.EN)
-        assert list(masker(["ページ"])) == [i18n.JA]  # masker を作ったときの言語
-        i18n.set_language(
-            i18n.EN
-        )  # 代わりの executor はスレッドで動くので、上の墨消しで日本語に戻っている
-        assert list(a.masker()(["ページ"])) == [i18n.EN]
+        result, error = in_thread(qapp, lambda: list(masker(["次のページ"])))
+        assert error is None and result == ["次のページ を墨消しした"]
+        assert made == [2, 1, 1]
     finally:
-        i18n.set_language(i18n.JA)
         gate.set()
         a.shutdown()
 
@@ -679,8 +1056,8 @@ def test_export_masking_uses_language_of_screen(qapp, monkeypatch):
 def process(qapp, tmp_path_factory):
     """本物の解析のプロセスを1つ立ち上げた Analyzer"""
     with pytest.MonkeyPatch.context() as mp:
-        mp.setenv(workers.ENV_PROCESSES, "1")
-        a = workers.Analyzer()
+        mp.setenv(backend.ENV_PROCESSES, "1")
+        a = backend.Analyzer(workers.screen_owner())
         a.pid = a.start().result(timeout=300)
         yield a
         a.shutdown()
@@ -690,9 +1067,9 @@ def run(qapp, a, jobs, before_wait=None):
     """jobs を頼み、届いた (ページ, 結果, エラー) を、届いた順に返す"""
     token, got = object(), []
 
-    def receive(t, index, result, error):
+    def receive(t, index, result, failure):
         if t is token:
-            got.append((index, result, error))
+            got.append((index, result, shown(failure)))
 
     a.page_done.connect(receive)
     try:
@@ -727,35 +1104,21 @@ def test_load_forms_puts_any_failure_into_error(tmp_path, monkeypatch):
     """様式を読む処理は、どんな失敗でも理由を Loaded.error に入れて返す（ファイルを開かない理由になる）"""
     choice = formstore.FolderChoice(tmp_path, formstore.ORIGIN_USER)
     write_form(tmp_path, "u-0001", "登録した様式")
-    loaded = workers.load_forms(choice, frozenset())
-    assert [f.id for f in loaded.active] == ["u-0001"] and loaded.blocking_text() == ""
+    loaded = backend.load_forms(choice, frozenset())
+    assert [f.id for f in loaded.active] == ["u-0001"] and shown(
+        loaded.blocking_text()
+    ) == ""
 
     def broken(choice, off):
         raise RuntimeError("試験")
 
     monkeypatch.setattr(formstore, "load", broken)
-    loaded = workers.load_forms(choice, frozenset({"u-0001"}))
+    loaded = backend.load_forms(choice, frozenset({"u-0001"}))
     assert loaded.folder == tmp_path and loaded.off == frozenset({"u-0001"})
-    assert loaded.blocking_text() == loaded.error
-    assert loaded.error.endswith("RuntimeError: 試験")
-
-
-def test_process_uses_language_of_screen(process, qapp):
-    """解析のプロセスに出す依頼は、依頼を出した時の画面の言語で動く（解析のプロセスで作る文を、画面と同じ言語に
-    するため）"""
-    got = []
-
-    def ask():
-        process.call(
-            i18n.language, callback=lambda result, error: got.append((result, error))
-        )
-        wait_for(qapp, lambda: got)
-        return got.pop()
-
-    i18n.set_language(i18n.EN)
-    assert ask() == (i18n.EN, None)
-    i18n.set_language(i18n.JA)
-    assert ask() == (i18n.JA, None)
+    assert shown(loaded.blocking_text()) == shown(loaded.error)
+    assert shown(loaded.error).endswith(
+        "想定していないエラーが起きました（RuntimeError）。"
+    )
 
 
 def test_process_gives_same_result_as_in_process(process, qapp, scan):
@@ -763,11 +1126,11 @@ def test_process_gives_same_result_as_in_process(process, qapp, scan):
     [(_, got, error)] = run(qapp, process, [job(0, page)])
     want = cached_analyze(page)  # このプロセスで解析した結果
     assert error == ""
-    assert (got.quarter_turns, got.skew, got.form, got.note, got.engine) == (
+    assert (got.quarter_turns, got.skew, got.form, note_shown(got), got.engine) == (
         want.quarter_turns,
         want.skew,
         want.form,
-        want.note,
+        note_shown(want),
         want.engine,
     )
     shape = [(b.x, b.y, b.w, b.h, b.kind, b.source, b.active) for b in got.boxes]
@@ -818,11 +1181,11 @@ def test_page_is_retried_after_process_ends(process, qapp, scan):
 
 def test_two_processes_retry_running_pages(qapp, scan, monkeypatch, tmp_path):
     """解析のプロセスが2つのとき、1つが途中で終わると、解析中だった2ページをやり直す"""
-    monkeypatch.setenv(workers.ENV_PROCESSES, "2")
-    a = workers.Analyzer()
+    monkeypatch.setenv(backend.ENV_PROCESSES, "2")
+    a = backend.Analyzer(workers.screen_owner())
     try:
         a.start().result(timeout=300)
-        assert a.processes == 2
+        assert a.dispatch.processes == 2
         pids = list(a.executor._processes)  # 立ち上がった解析のプロセス
         page = imaging.open_pages(scan("2027bun_01", filled=True))[0]
         got = run(
@@ -865,8 +1228,8 @@ def test_windows_exception_ends_analysis_process(qapp, scan, monkeypatch):
     「解析のプロセスが途中で終了しました。」にする。call() と出力の墨消しも同じく失敗する。その後も、作り直した解析の
     プロセスで、ほかのページの解析・call()・出力の墨消しができる（同じプロセスで続けると、PDFium が取ったメモリが残り、
     後の墨消しがメモリの上限で失敗した）"""
-    monkeypatch.setenv(workers.ENV_PROCESSES, "1")
-    a = workers.Analyzer()
+    monkeypatch.setenv(backend.ENV_PROCESSES, "1")
+    a = backend.Analyzer(workers.screen_owner())
     try:
         first = a.start().result(timeout=300)
         page = imaging.open_pages(scan("2027bun_01", filled=True))[0]
@@ -876,12 +1239,13 @@ def test_windows_exception_ends_analysis_process(qapp, scan, monkeypatch):
                 qapp, a, [job(0, nativecrash.NativeErrorPage()), job(1, page)]
             )
         }
-        assert got[0] == (None, workers.CRASHED)
+        assert got[0] == (None, shown(texts.Common.ANALYSIS_CRASHED))
         assert got[1][1] == "" and len(got[1][0].boxes) == FIELDS
         calls = []
         a.call(nativecrash.raise_native, callback=lambda r, e: calls.append(e))
         wait_for(qapp, lambda: calls, sec=120)
-        assert str(calls[0]) == workers.CRASHED
+        assert isinstance(calls[0], backend.AnalysisError)
+        assert shown(calls[0].text) == shown(texts.Common.ANALYSIS_CRASHED)
         pids = []
         a.call(os.getpid, callback=lambda r, e: pids.append((r, e)))
         wait_for(qapp, lambda: pids, sec=120)
@@ -899,6 +1263,45 @@ def test_windows_exception_ends_analysis_process(qapp, scan, monkeypatch):
         assert "Windows Error 0xe06d7363" in text
     finally:
         a.shutdown()
+
+
+def test_screen_owner_runs_posted_functions_later_on_screen_thread(qapp):
+    """画面の持ち主（screen_owner）は、画面のスレッドを持ち主にし、どのスレッドから頼んだ関数も、画面のスレッドの
+    イベントループで、頼んだ順に、頼んだ処理が終わってから動かす。同じものを使い回す"""
+    owner = workers.screen_owner()
+    assert workers.screen_owner() is owner and owner.thread == threading.get_ident()
+    ran = []
+    owner.post(lambda: ran.append(("画面", threading.get_ident())))
+    assert ran == []  # 頼んだ処理の中では動かさない
+    t = threading.Thread(
+        target=lambda: owner.post(lambda: ran.append(("裏", threading.get_ident())))
+    )
+    t.start()
+    t.join(30)
+    wait_for(qapp, lambda: len(ran) == 2, sec=30)
+    assert ran == [("画面", owner.thread), ("裏", owner.thread)]
+
+
+def test_screen_owner_must_be_made_on_application_thread(qapp, monkeypatch):
+    """画面の持ち主を、裏のスレッドで初めて作ろうとすると RuntimeError（裏のスレッドに属する部品では、頼んだ関数が
+    動かないため）。Qt のアプリケーションがないときも RuntimeError"""
+    monkeypatch.setattr(workers, "_screen_owner", None)
+    got = []
+
+    def make():
+        try:
+            workers.screen_owner()
+        except RuntimeError as e:
+            got.append(e)
+
+    t = threading.Thread(target=make)
+    t.start()
+    t.join(30)
+    assert len(got) == 1 and workers._screen_owner is None
+    monkeypatch.setattr(workers.QCoreApplication, "instance", lambda: None)
+    with pytest.raises(RuntimeError):
+        workers.screen_owner()
+    assert workers._screen_owner is None
 
 
 def test_job_with_memory_page_survives_pickle():

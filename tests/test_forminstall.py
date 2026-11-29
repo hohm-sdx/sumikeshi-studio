@@ -13,9 +13,17 @@ import subprocess
 import sys
 
 import pytest
+from conftest import shown
 from userforms import write_form
 
-from sumikeshi_studio import forminstall, formsave, formstext, formstore, i18n
+from sumikeshi_studio import (
+    forminstall,
+    formsave,
+    formspresenter,
+    formstore,
+    i18n,
+    texts,
+)
 
 NAMES = "保険料控除申告書、基・配・特・所の申告書、扶養控除等申告書"
 IDS = ["nta-hoken-r8", "nta-kihai-r8", "nta-fuyou-r9"]
@@ -27,7 +35,7 @@ def run(folder, answers, origin=formstore.ORIGIN_DEFAULT, years=False, answer=No
     asked, said, rest = [], [], list(answers)
 
     def ask(question):
-        asked.append(question)
+        asked.append(shown(question))
         if not rest:
             raise EOFError
         answer = rest.pop(0)
@@ -36,7 +44,7 @@ def run(folder, answers, origin=formstore.ORIGIN_DEFAULT, years=False, answer=No
     saved = forminstall.install(
         formstore.FolderChoice(folder, origin),
         ask,
-        said.append,
+        lambda text: said.append(shown(text)),
         user="yamada",
         years=years,
         answer=answer,
@@ -60,7 +68,7 @@ def test_empty_folder_gets_samples(answer, tmp_path):
         (
             f"様式のフォルダ（{folder}）に様式がありません。サンプルとして、国税庁の様式（{NAMES}）を入れますか？ "
             "入れるときは Y、入れないときは N を入力して Enter を押してください（何も入力せずに Enter を押すと"
-            "入れます）。[Y/n] "
+            "入れます）。[Y/n]"
         )
     ]
     assert said == [
@@ -70,7 +78,7 @@ def test_empty_folder_gets_samples(answer, tmp_path):
     loaded = formstore.load(formstore.FolderChoice(folder, formstore.ORIGIN_USER))
     assert loaded.problems == [] and [f.id for f in loaded.active] == IDS
     for spec in loaded.forms:
-        assert formstext.form_status(spec) == ("✓ 問題なし", "good")
+        assert shown(formspresenter.form_status(spec)) == ("✓ 問題なし", "good")
         assert (spec.revision, spec.updated_by, spec.image) == (
             1,
             "yamada",
@@ -246,7 +254,7 @@ def test_english_messages(tmp_path):
         f"The forms folder ({tmp_path / 'forms'}) has no forms. Add the National Tax Agency forms ({names}) "
         "as samples? Type Y to add them"
     )
-    assert asked[0].endswith("[Y/n] ")
+    assert asked[0].endswith("[Y/n]")
     assert said == [
         f"Added the sample forms to the forms folder ({tmp_path / 'forms'}): {names}"
     ]
@@ -258,21 +266,21 @@ def test_english_messages(tmp_path):
 
 def test_sample_items_are_names_and_years_from_bundled_json():
     """入れる様式は、配布用パッケージの3様式の .json の name と year から、名前と年分だけを示す（名前の順）"""
-    assert forminstall.sample_items() == [
+    assert shown(forminstall.sample_items()) == [
         "保険料控除申告書（令和8年分）",
         "基・配・特・所の申告書（令和8年分）",
         "扶養控除等申告書（令和9年分）",
     ]
     i18n.set_language(i18n.EN)
     try:
-        assert forminstall.sample_items()[2] == "扶養控除等申告書 (Reiwa 9)"
+        assert shown(forminstall.sample_items())[2] == "扶養控除等申告書 (Reiwa 9)"
     finally:
         i18n.set_language(i18n.JA)
 
 
 def test_years_option_shows_years_in_question_and_result(tmp_path):
     """years（install.ps1 が --years で付ける）なら、問いと入れた後の文の名前に年分を添える。付けなければ今のまま"""
-    with_years = "、".join(forminstall.sample_items())
+    with_years = "、".join(shown(forminstall.sample_items()))
     _, asked, said = run(tmp_path / "a", [""], years=True)
     assert f"国税庁の様式（{with_years}）を入れますか？" in asked[0]
     assert said[-1].endswith(with_years)
@@ -288,10 +296,12 @@ def test_answer_from_argument_skips_question(tmp_path):
     assert asked == [] and [s.id for s in saved] == IDS
     assert said == [
         f"様式のフォルダ（{folder}）に、サンプルの様式を入れました："
-        + "、".join(forminstall.sample_items())
+        + "、".join(shown(forminstall.sample_items()))
     ]
     saved, asked, said = run(tmp_path / "no", [], answer=False)
-    assert saved == [] and asked == [] and said == [forminstall.NOT_ADDED]
+    assert (
+        saved == [] and asked == [] and said == [shown(texts.Install.SAMPLES_NOT_ADDED)]
+    )
     assert list((tmp_path / "no").iterdir()) == []
     has = tmp_path / "has"
     has.mkdir()
@@ -300,7 +310,7 @@ def test_answer_from_argument_skips_question(tmp_path):
     assert (
         saved == []
         and asked == []
-        and said == [forminstall.HAS_FORMS.format(folder=has)]
+        and said == [shown(texts.Install.HAS_FORMS(folder=has))]
     )
 
 
@@ -329,7 +339,7 @@ def test_main_with_samples_argument_does_not_ask(tmp_path):
     env = {
         **os.environ,
         "LOCALAPPDATA": str(tmp_path / "appdata"),
-        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "APPDATA": str(tmp_path / "roaming"),
         i18n.LANGUAGE_ENV: i18n.EN,
     }
     cmd = [sys.executable, "-m", "sumikeshi_studio.forminstall", "--years"]
@@ -402,7 +412,7 @@ def test_main_reads_forms_folder_like_the_tool(tmp_path):
     env = {
         **os.environ,
         "LOCALAPPDATA": str(tmp_path / "appdata"),
-        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "APPDATA": str(tmp_path / "roaming"),
         i18n.LANGUAGE_ENV: i18n.EN,
     }
     cmd = [sys.executable, "-m", "sumikeshi_studio.forminstall"]
@@ -422,10 +432,11 @@ def test_main_reads_forms_folder_like_the_tool(tmp_path):
     assert sorted(p.name for p in default.glob("*.json")) == sorted(
         f"{i}.json" for i in IDS
     )
-    # 起動の画面で選んだフォルダ（設定のファイルの [forms] の folder）
+    # 起動の画面で選んだフォルダ（前のバージョンの設定のファイルの [forms] の folder。導入は、新しい設定のファイルがなければ
+    # 前のバージョンの値を読むだけで、新しい設定のファイルを書かない）
     chosen = tmp_path / "chosen"
     chosen.mkdir()
-    ini = tmp_path / "config" / "SumikeshiStudio" / "SumikeshiStudio.ini"
+    ini = tmp_path / "roaming" / "SumikeshiStudio" / "SumikeshiStudio.ini"
     ini.parent.mkdir(parents=True, exist_ok=True)
     ini.write_text(f"[forms]\nfolder={chosen}\n", encoding="utf-8")
     out = subprocess.run(
@@ -441,6 +452,7 @@ def test_main_reads_forms_folder_like_the_tool(tmp_path):
     assert out.stdout.startswith(f"The forms folder ({chosen}) has no forms.")
     assert "The sample forms were not added." in out.stdout
     assert list(chosen.iterdir()) == []
+    assert sorted(p.name for p in ini.parent.iterdir()) == ["SumikeshiStudio.ini"]
     # 入力が閉じている
     out = subprocess.run(
         cmd,
@@ -463,3 +475,12 @@ def test_main_reads_forms_folder_like_the_tool(tmp_path):
         check=False,
     )
     assert out.returncode == 0 and "扶養控除等申告書 (Reiwa 9)" in out.stdout
+
+
+def test_error_text_shows_text_of_text_error():
+    """失敗した理由：文を持つ例外（配布用パッケージの様式を読めないなど）は、その文。OSError は、種類と Windows の文"""
+    error = formstore.SpecError(texts.Forms.SPEC_NO_NAME)
+    assert shown(forminstall.error_text(error)) == "名前（name）がありません"
+    assert forminstall.error_text(PermissionError(13, "Permission denied")) == (
+        "PermissionError: Permission denied"
+    )

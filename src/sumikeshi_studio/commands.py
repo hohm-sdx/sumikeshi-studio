@@ -4,7 +4,8 @@
 
 from PySide6.QtGui import QUndoCommand
 
-from .i18n import tr
+from . import reviewpresenter, texts
+from .i18n import render
 
 
 class BoxCommand(QUndoCommand):
@@ -19,7 +20,7 @@ class BoxCommand(QUndoCommand):
 
 class ToggleCommand(BoxCommand):
     def __init__(self, win, page, box):
-        super().__init__(win, page, tr("墨消しする・しないの切り替え"))
+        super().__init__(win, page, render(texts.Common.TOGGLE_COMMAND))
         self.box = box
 
     def redo(self):
@@ -31,7 +32,7 @@ class ToggleCommand(BoxCommand):
 
 class AddCommand(BoxCommand):
     def __init__(self, win, page, boxes, box):
-        super().__init__(win, page, tr("範囲の追加"))
+        super().__init__(win, page, render(texts.Common.ADD_COMMAND))
         self.boxes = boxes
         self.box = box
 
@@ -46,7 +47,7 @@ class AddCommand(BoxCommand):
 
 class DeleteCommand(BoxCommand):
     def __init__(self, win, page, boxes, box):
-        super().__init__(win, page, tr("範囲の削除"))
+        super().__init__(win, page, render(texts.Common.DELETE_COMMAND))
         self.boxes = boxes
         self.box = box
         self.pos = boxes.index(box)
@@ -63,7 +64,7 @@ class DeleteCommand(BoxCommand):
 class GeometryCommand(BoxCommand):
     def __init__(self, win, page, box, old, new):
         """old・new は範囲の形（boxes.Geometry。長方形は (x, y, 幅, 高さ)、長方形でない範囲は角の並び）"""
-        super().__init__(win, page, tr("範囲の移動・大きさの変更"))
+        super().__init__(win, page, render(texts.Common.MOVE_COMMAND))
         self.box = box
         self.old = old
         self.new = new
@@ -86,7 +87,7 @@ class PageDeleteCommand(QUndoCommand):
     """
 
     def __init__(self, win, page, deleted):
-        super().__init__(tr("ページの削除" if deleted else "ページの削除の取り消し"))
+        super().__init__(render(reviewpresenter.page_command_text(deleted)))
         self.win = win
         self.page = page
         self.deleted = deleted

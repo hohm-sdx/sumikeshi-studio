@@ -3,14 +3,25 @@
 """範囲が隣の行に置かれている見込みの高い欄の見分け（rowshift）のテスト（1ページの解析に数秒かかる）"""
 
 from dataclasses import replace
+from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
+from conftest import cached_analyze, note_shown
+from PIL import Image
 from scan import page_image, written_page
 from userforms import bundled_forms
 
-from sumikeshi_studio import align, forms, imaging, pipeline, rowshift
+from sumikeshi_studio import align, forms, imaging, pipeline, rowshift, wording
+from sumikeshi_studio.i18n import render
+
+
+def note_text(notes) -> str:
+    """注記の並びを、画面に出す文にする（wording.note_text を今の言語で文にする）"""
+    text = wording.note_text(notes)
+    return render(text) if text is not None else ""
+
 
 PAD = 14  # 動かす帯の、欄の辺からの余裕
 # 公開様式の画像（tests/data。samples/ の PDF を描いたもの）と、その見本の様式
@@ -68,6 +79,14 @@ def analyze(img: np.ndarray) -> pipeline.PageResult:
     )
 
 
+def analyze_sample(sample: str, tmp_path: Path) -> pipeline.PageResult:
+    """ずらしていない見本の画像（page_image）の解析。conftest.py の reference と同じく 200dpi の PNG に書いて
+    cached_analyze で解析し、ほかのテストと共有する（同じ画素の MemoryPage の解析と、範囲・注記は同じ）"""
+    path = tmp_path / f"{sample}.png"
+    Image.fromarray(page_image(sample)).save(path, dpi=(200, 200))
+    return cached_analyze(imaging.open_pages(path)[0])
+
+
 @pytest.mark.parametrize(
     ("page", "k", "rows", "wide", "touch"),
     [
@@ -82,7 +101,7 @@ def analyze(img: np.ndarray) -> pipeline.PageResult:
     ids=["hoken", "kihai-adjustment", "kihai-relative-touching-digits"],
 )
 def test_field_on_adjacent_row_is_named_in_review(
-    page, k, rows, wide, touch, monkeypatch
+    page, k, rows, wide, touch, monkeypatch, tmp_path
 ):
     """用紙の一部の行がちょうど1行ずれると、範囲を置いた位置にも隣の行の同じ形の枠の線が来て、ほかの確かめでは
     要確認が付かない。その欄の名前だけを挙げた要確認を付け、範囲は動かさない"""
@@ -91,24 +110,26 @@ def test_field_on_adjacent_row_is_named_in_review(
     f = spec.fields[k]
     img = page_image(sample)
     if touch:
-        img = written_page(sample, 200, analyze(img).boxes, "touch")
+        img = written_page(sample, 200, analyze_sample(sample, tmp_path).boxes, "touch")
     img = rows_moved(img, spec.fields, k, rows * round(f.h), wide)
     res = analyze(img)
     assert not res.variant
-    assert res.note == f"「{f.name}」の欄の範囲が、欄に合っていないおそれがあります"
+    assert (
+        note_shown(res) == f"「{f.name}」の欄の範囲が、欄に合っていないおそれがあります"
+    )
     monkeypatch.setattr(rowshift, "shifted", lambda *args: [])
     bare = analyze(img)
-    assert bare.note == ""
+    assert note_shown(bare) == ""
     assert [b.rect() for b in bare.boxes] == [b.rect() for b in res.boxes]
 
 
 @pytest.mark.parametrize("page", [HOKEN, KIHAI], ids=["hoken", "kihai"])
-def test_field_on_its_row_is_not_named(page):
+def test_field_on_its_row_is_not_named(page, tmp_path):
     """行がずれていない用紙では、どの欄も挙げない"""
     sample, form_id = page
-    res = analyze(page_image(sample))
+    res = analyze_sample(sample, tmp_path)
     assert res.used[0].id == form_id
-    assert res.note == ""
+    assert note_shown(res) == ""
 
 
 def test_failure_keeps_placed_ranges(monkeypatch):
@@ -122,7 +143,7 @@ def test_failure_keeps_placed_ranges(monkeypatch):
 
     monkeypatch.setattr(rowshift, "shifted", fail)
     res = analyze(img)
-    assert res.note == ""
+    assert note_shown(res) == ""
     assert [b.rect() for b in res.boxes] == [b.rect() for b in before.boxes]
 
 
@@ -153,10 +174,10 @@ def test_shifted_names_join_field_note():
         shifted=["乙"],
         photo=False,
     )
-    assert forms._field_notes(placed) == [
+    assert [note_text([note]) for note in forms._field_notes(placed)] == [
         "「甲」「乙」「丙」の欄の範囲が、欄に合っていないおそれがあります"
     ]
     placed = placed._replace(crossed=[], tilted=[], shifted=["乙", "丙"])
-    assert forms._field_notes(placed) == [
+    assert [note_text([note]) for note in forms._field_notes(placed)] == [
         "「乙」「丙」の欄の範囲が、欄に合っていないおそれがあります"
     ]

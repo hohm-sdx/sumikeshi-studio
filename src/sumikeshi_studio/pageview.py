@@ -29,8 +29,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import boxes, widgets
-from .i18n import tr
+from . import boxes, pagepresenter, texts, widgets
+from .i18n import render
 from .review import PageState
 
 if TYPE_CHECKING:
@@ -50,7 +50,6 @@ FILL_ON = QColor(0, 0, 0, 110)
 # 削除したページ（墨消しPDFに入れない）の表示：ページの画像を薄くし、枠を灰色の点線にし、左上に文を出す
 # （画面を見ただけで、墨消しPDFに入らないことが分かるようにする）
 DELETED_OPACITY = 0.35
-DELETED_BANNER = "削除したページ（墨消しPDFに入れません）"
 
 
 class BoxItem(QGraphicsPolygonItem):
@@ -85,12 +84,7 @@ class BoxItem(QGraphicsPolygonItem):
             pen.setCosmetic(True)
             self.setPen(pen)
             self.setBrush(QBrush(COLOR_OFF, Qt.BrushStyle.BDiagPattern))
-            self.setToolTip(
-                tr(
-                    "{kind}：見本の画像から消す範囲（墨消しには使わない）",
-                    kind=boxes.kind_text(b.kind),
-                )
-            )
+            self.setToolTip(render(pagepresenter.box_tip(b, self.deleted)))
             return
         if b.active and not self.deleted:
             color = COLOR_MANUAL if b.source == boxes.Source.MANUAL else COLOR_AUTO
@@ -101,17 +95,7 @@ class BoxItem(QGraphicsPolygonItem):
             self.setBrush(Qt.BrushStyle.NoBrush)
         pen.setCosmetic(True)  # 拡大しても線の太さを変えない
         self.setPen(pen)
-        kind = boxes.kind_text(b.kind)
-        if self.deleted:
-            self.setToolTip(
-                tr("{kind}：{banner}", kind=kind, banner=tr(DELETED_BANNER))
-            )
-            return
-        # 範囲の状態（右クリックのメニューの、操作の「墨消しする」「墨消ししない」とは英語を分ける）
-        state = tr("墨消しする" if b.active else "墨消ししない", context="状態")
-        self.setToolTip(
-            tr("{kind}：{state}（クリックで切り替え）", kind=kind, state=state)
-        )
+        self.setToolTip(render(pagepresenter.box_tip(b, self.deleted)))
 
     def corner_at(self, p: QPointF, scale: float) -> int | None:
         """p の近くの角の番号（長方形の範囲は左上・右上・右下・左下の順。長方形でない範囲は角の並びの順）"""
@@ -438,11 +422,11 @@ class PageView(QGraphicsView):
         toggle = delete = None
         if not self.edit_mode:
             toggle = menu.addAction(
-                tr("墨消ししない" if item.box.active else "墨消しする")
+                render(pagepresenter.toggle_menu_text(item.box.active))
             )
         # 自動の候補は削除せず、解除で扱う
         if self.edit_mode or item.box.source == boxes.Source.MANUAL:
-            delete = menu.addAction(tr("この範囲を削除"))
+            delete = menu.addAction(render(texts.Page.DELETE_BOX_MENU))
         state = self.state
         chosen = menu.exec(event.globalPos())
         # メニューを出しているあいだに、表示しているページが変わったり、枠が作り直されたりしていれば、何もしない
@@ -534,14 +518,19 @@ def zoom_actions(view: PageView, parent: QWidget) -> list[tuple[QAction, str]]:
     画面・範囲を描く画面・様式の編集の画面で同じにする"""
     items = []
     for text, slot, keys, icon in (
-        ("全体を表示", view.fit, ["Ctrl+0"], "fit"),
-        ("拡大", lambda: view.zoom(ZOOM_IN), ["Ctrl++", "Ctrl+="], "zoom_in"),
-        ("縮小", lambda: view.zoom(ZOOM_OUT), ["Ctrl+-"], "zoom_out"),
+        (texts.Page.FIT, view.fit, ["Ctrl+0"], "fit"),
+        (
+            texts.Page.ZOOM_IN,
+            lambda: view.zoom(ZOOM_IN),
+            ["Ctrl++", "Ctrl+="],
+            "zoom_in",
+        ),
+        (texts.Page.ZOOM_OUT, lambda: view.zoom(ZOOM_OUT), ["Ctrl+-"], "zoom_out"),
     ):
-        a = QAction(tr(text), parent)
+        a = QAction(render(text), parent)
         a.triggered.connect(slot)
         a.setShortcuts([QKeySequence(k) for k in keys])
-        a.setToolTip(tr("{text}（{key}）", text=tr(text), key=keys[0]))
+        a.setToolTip(render(pagepresenter.key_tip(text, keys[0])))
         items.append((a, icon))
     return items
 

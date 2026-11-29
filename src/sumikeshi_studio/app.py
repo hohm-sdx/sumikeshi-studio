@@ -3,9 +3,9 @@
 """確認画面の主画面
 
 自動で見つけた候補を画面で確かめ、解除・追加してから墨消ししたPDFを出力する。
-開いたファイルとページのデータは review.py、画面に出す文とボタンの条件は reviewtext.py、出力の計画と出力の
-前後の文・作業ログの1行は exporttext.py、出力の流れ（ダイアログを出す順と裏の出力）は exportflow.py、裏で動かす処理は
-workers.py、元に戻す操作は commands.py、ページの表示は pageview.py にある。
+開いたファイルとページのデータは review.py、画面に出す文とボタンの条件は reviewpresenter.py、出力の計画は
+exportplan.py、作業ログの1行は exportlog.py、出力の前後の文は exportpresenter.py、出力の流れ（ダイアログを出す順と裏の
+出力）は exportflow.py、裏で動かす処理は workers.py、元に戻す操作は commands.py、ページの表示は pageview.py にある。
 """
 
 import time
@@ -35,7 +35,6 @@ from PySide6.QtWidgets import (
 # 読み込まない。それらは、画面が出た後に Preloader が裏で読み込む。
 # ページの解析は解析のプロセスで行い、このプロセスでは OCR を用意しない
 from . import (
-    APP_NAME,
     analysis,
     boxes,
     depthdialog,
@@ -45,12 +44,13 @@ from . import (
     formstore,
     pageview,
     review,
-    reviewtext,
-    uitext,
+    reviewpresenter,
+    texts,
     widgets,
     workcache,
 )
 from .analysis import AnalysisJob
+from .backend import Session
 from .commands import (
     AddCommand,
     DeleteCommand,
@@ -58,39 +58,29 @@ from .commands import (
     PageDeleteCommand,
     ToggleCommand,
 )
-from .i18n import tr
+from .i18n import render
+from .message import Join, Msg
 from .pageview import COLOR_AUTO, COLOR_MANUAL, COLOR_OFF, PageView
 from .prefs import (
     OPEN_FOLDER_KEY,
     forms_choice,
     forms_off,
     remembered_folder,
-    settings,
+    set_value,
 )
 from .review import Document, PageState
-from .session import Session
-from .workers import FileOpener, FormsLoader
+from .workers import FileOpener, FormsLoader, screen_owner
 
 # 凡例：色見本（ページの枠と同じ色と線）と文
 LEGEND = [
-    (COLOR_AUTO, False, "様式で決めた欄"),
-    (COLOR_MANUAL, False, boxes.KIND_MANUAL),
-    (COLOR_OFF, True, "墨消ししない（解除した欄）"),
+    (COLOR_AUTO, False, texts.Review.LEGEND_FORM),
+    (COLOR_MANUAL, False, texts.Common.KIND_MANUAL),
+    (COLOR_OFF, True, texts.Review.LEGEND_OFF),
 ]
-EMPTY_TEXT = (
-    "「ファイルを開く」「フォルダを開く」で PDF・画像を開いてください。\n"
-    "PDF・画像のファイルやフォルダを、この画面にドラッグしても開けます。"
-)
 
 
 # ---------------------------------------------------------------- 主画面
 
-PAGE_DELETE = (
-    "このページを削除"  # ページの削除の操作の名前（ツールバーと一覧の右クリック）
-)
-PAGE_UNDELETE = "削除を取り消す"
-# ツールバーの「このページを削除」の説明。一覧で Delete キーでも削除できることを示す
-PAGE_DELETE_TIP = "表示しているページを削除する（左の一覧でページを選んで Delete キーを押しても削除できます）"
 
 PAGE_ROLE = (
     Qt.ItemDataRole.UserRole
@@ -111,12 +101,32 @@ class MainWindow(QMainWindow):
 
     def __init__(self, session: Session | None = None):
         super().__init__()
-        self.setWindowTitle(tr(APP_NAME))
+        self.setWindowTitle(render(texts.Common.APP_NAME))
         self.resize(1400, 900)
         self.setAcceptDrops(True)
         # 閉じたら Qt の部品ごと消す。ボタンの処理（lambda）が画面を捕まえていると、Python のガベージコレクションでは
         # 回収されず、閉じた画面とページの画像が残るため
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        # 部品を作る順は、Tab キーの順とツールバーの順になるので変えない
+        self._init_state(session)
+        self._build_view()
+        dock = self._build_page_list()
+        self.status = widgets.LabelRow()  # 画面下：項目ごとのラベル
+        self.statusBar().addWidget(self.status, 1)
+        self._name_widgets(dock)
+        self.preload_error: Msg | Join | None = None  # 起動の準備ができなかった理由
+        self._build_actions()
+        self.addToolBarBreak()
+        self._build_legend()
+        self.update_state()
+        self.view.show_page(None, render(texts.Review.EMPTY))
+        if self.own_session:  # 画面が描かれてから、裏で準備を始める
+            QTimer.singleShot(0, self.session.start)
+        elif self.session.error is not None:  # 起動の画面で、準備に失敗していた
+            QTimer.singleShot(0, lambda: self.preload_done(self.session.error))
+
+    def _init_state(self, session: Session | None) -> None:
+        """開いたファイルとページ、解析のプロセス、出力の流れ、元に戻す履歴、様式の読み込み、開く途中の状態"""
         self.docs: list[Document] = []
         self.pages: list[PageState] = []  # 全ファイルのページを開いた順に並べたもの
         self.current = -1
@@ -124,7 +134,7 @@ class MainWindow(QMainWindow):
         # その画面だけの物にする
         self.token = object()
         self.own_session = session is None
-        self.session = session or Session(self)
+        self.session = session or Session(screen_owner())
         self.analyzer = self.session.analyzer  # ページの解析を、解析のプロセスに頼む
         self.analyzer.page_done.connect(self.page_analyzed)
         # 出力の流れ。出力中か（exporting）と出力先を持つ
@@ -152,6 +162,8 @@ class MainWindow(QMainWindow):
         # 準備の途中で開かれ、準備の後に開くファイルとフォルダ
         self.pending: OpenRequest | None = None
 
+    def _build_view(self) -> None:
+        """中央の部品（ページの上の帯と、ページの表示）と、表示するページの作業画像のキャッシュ"""
         self.view = PageView()
         self.view.move_corners = (
             True  # 角のドラッグで、どの範囲もその角だけを動かす（Shift なら長方形）
@@ -179,6 +191,8 @@ class MainWindow(QMainWindow):
         self.view.resized.connect(self.move_box)
         self.view.delete_requested.connect(self.delete_box)
 
+    def _build_page_list(self) -> QDockWidget:
+        """ページの一覧と、それを入れる左のドック（ドックを返す）"""
         self.page_list = QTreeWidget()
         self.page_list.setHeaderHidden(True)
         self.page_list.setItemDelegate(widgets.LabelDelegate(self.page_list))
@@ -189,14 +203,14 @@ class MainWindow(QMainWindow):
         self.page_list.customContextMenuRequested.connect(self.page_list_menu)
         self.doc_items: list[QTreeWidgetItem] = []
         self.page_items: list[QTreeWidgetItem] = []
-        dock = QDockWidget(tr("ファイルとページ"), self)
+        dock = QDockWidget(render(texts.Review.FILES_TITLE), self)
         dock.setWidget(self.page_list)
         dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
+        return dock
 
-        self.status = widgets.LabelRow()  # 画面下：項目ごとのラベル
-        self.statusBar().addWidget(self.status, 1)
-        # 自動の確認で見分けるための名前（_build_actions のコメント）
+    def _name_widgets(self, dock: QDockWidget) -> None:
+        """自動の確認で見分けるための名前（_name_actions のコメント）"""
         for widget, name in (
             (self, "main_window"),
             (self.banner, "banner"),
@@ -206,29 +220,17 @@ class MainWindow(QMainWindow):
             (self.status, "status_labels"),
         ):
             widget.setObjectName(name)
-        self.preload_error = ""  # 起動の準備ができなかった理由
-        self._build_actions()
-        self.addToolBarBreak()
-        self._build_legend()
-        self.update_state()
-        self.view.show_page(None, tr(EMPTY_TEXT))
-        if self.own_session:  # 画面が描かれてから、裏で準備を始める
-            QTimer.singleShot(0, self.session.start)
-        elif self.session.error:  # 起動の画面で、準備に失敗していた
-            QTimer.singleShot(0, lambda: self.preload_done(self.session.error))
 
     # 起動の準備
 
-    def preload_done(self, error: str):
-        if error:
+    def preload_done(self, error: Msg | Join | None):
+        if error is not None:
             self.preload_error = error
             self.update_state()
             QMessageBox.critical(
                 self,
-                tr(APP_NAME),
-                tr(
-                    "{failed}。\n{error}", failed=tr(uitext.PRELOAD_FAILED), error=error
-                ),
+                render(texts.Common.APP_NAME),
+                render(reviewpresenter.preload_failed_text(error)),
             )
             return
         self.ready = True
@@ -240,90 +242,125 @@ class MainWindow(QMainWindow):
 
     def _build_actions(self):
         """ツールバー（記号と文字。よく知られた操作は記号だけ）と、右端の主なボタン"""
-        bar = QToolBar(tr("操作"))
+        bar = QToolBar(render(texts.Review.TOOLBAR_TITLE))
         bar.setMovable(False)
         self.addToolBar(bar)
         self.tool_bar = bar
         # 記号を付けるボタン：(操作, 記号の名前, 記号だけにするか)
         self.tool_icons: list[tuple[QAction, str, bool]] = []
-
-        def act(text, slot, shortcut=None, icon=None, icon_only=False, tip=None):
-            a = QAction(tr(text), self)
-            a.triggered.connect(slot)
-            if shortcut:
-                a.setShortcuts(shortcut if isinstance(shortcut, list) else [shortcut])
-            if tip:
-                a.setToolTip(tr(tip))
-            bar.addAction(a)
-            if icon:
-                self.tool_icons.append((a, icon, icon_only))
-            return a
-
-        # ボタンの名前は「…」を付けない
-        self.act_open = act(
-            uitext.OPEN_FILES, self.open_dialog, QKeySequence.StandardKey.Open, "open"
-        )
-        self.act_open_folder = act(
-            uitext.OPEN_FOLDER, self.open_folder_dialog, icon="folder"
-        )
+        # ボタンを足す順は、ツールバーの左からの順になるので変えない
+        self._build_open_and_page_actions()
         bar.addSeparator()
-        self.act_prev = act(
-            "前のページ", lambda: self.step(-1), [QKeySequence("PgUp")], "prev"
-        )
-        self.act_next = act(
-            "次のページ", lambda: self.step(1), [QKeySequence("PgDown")], "next"
-        )
-        bar.addSeparator()
-        self.act_left = act(
-            "左に90度回す", lambda: self.rotate(1), icon="rotate_left", icon_only=True
-        )
-        self.act_right = act(
-            "右に90度回す", lambda: self.rotate(-1), icon="rotate_right", icon_only=True
-        )
-        # 削除したページは墨消しPDFに入れない。表示しているページが削除したページなら、
-        # 名前が「削除を取り消す」に変わる（update_state）
-        self.act_delete_page = act(
-            PAGE_DELETE, lambda: self.toggle_page_deleted(), icon="delete"
-        )
-        bar.addSeparator()
-        self.act_undo = self.undo.createUndoAction(self, tr("元に戻す"))
-        self.act_undo.setShortcut(QKeySequence.StandardKey.Undo)
-        self.act_redo = self.undo.createRedoAction(self, tr("やり直す"))
-        self.act_redo.setShortcuts(
-            [QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")]
-        )
-        for a, name, tip in (
-            (self.act_undo, "undo", "元に戻す（Ctrl+Z）"),
-            (self.act_redo, "redo", "やり直す（Ctrl+Y）"),
-        ):
-            bar.addAction(a)
-            a.setToolTip(tr(tip))
-            self.tool_icons.append((a, name, True))
-        # 元に戻す履歴は、戻せるかどうかでボタンを自分で押せるようにする。出力中は押せないままにするため、
-        # 履歴が変わったときにも押せるかどうかを決め直す（この接続は、履歴の接続の後に動く）
-        self.undo.canUndoChanged.connect(self._sync_undo_actions)
-        self.undo.canRedoChanged.connect(self._sync_undo_actions)
+        self._build_undo_actions()
         bar.addSeparator()
         # 「全体を表示」「拡大」「縮小」は、範囲を描く画面・様式の編集の画面と同じもの
         zooms = pageview.zoom_actions(self.view, self)
         for a, name in zooms:
             bar.addAction(a)
             self.tool_icons.append((a, name, True))
-        # 主なボタン（右端）。キー（Ctrl+S）と押せるかどうかは、操作（act_export）で持つ
-        self.act_export = QAction(tr(reviewtext.EXPORT_LABEL), self)
+        self._build_export_button()
+        self._name_actions(zooms)
+        self._apply_icons()
+
+    def _tool_action(
+        self, text, slot, shortcut=None, icon=None, icon_only=False, tip=None
+    ) -> QAction:
+        """ツールバーの右端に、操作のボタンを足す。icon があれば、記号を付けるボタンにする。text と tip は文の定義"""
+        a = QAction(render(text), self)
+        a.triggered.connect(slot)
+        if shortcut:
+            a.setShortcuts(shortcut if isinstance(shortcut, list) else [shortcut])
+        if tip:
+            a.setToolTip(render(tip))
+        self.tool_bar.addAction(a)
+        if icon:
+            self.tool_icons.append((a, icon, icon_only))
+        return a
+
+    def _build_open_and_page_actions(self) -> None:
+        """開く・ページを移る・回す・削除のボタン"""
+        act, bar = self._tool_action, self.tool_bar
+        # ボタンの名前は「…」を付けない
+        self.act_open = act(
+            texts.Common.OPEN_FILES,
+            self.open_dialog,
+            QKeySequence.StandardKey.Open,
+            "open",
+        )
+        self.act_open_folder = act(
+            texts.Common.OPEN_FOLDER, self.open_folder_dialog, icon="folder"
+        )
+        bar.addSeparator()
+        self.act_prev = act(
+            texts.Review.PREV_PAGE,
+            lambda: self.step(-1),
+            [QKeySequence("PgUp")],
+            "prev",
+        )
+        self.act_next = act(
+            texts.Review.NEXT_PAGE,
+            lambda: self.step(1),
+            [QKeySequence("PgDown")],
+            "next",
+        )
+        bar.addSeparator()
+        self.act_left = act(
+            texts.Review.ROTATE_LEFT,
+            lambda: self.rotate(1),
+            icon="rotate_left",
+            icon_only=True,
+        )
+        self.act_right = act(
+            texts.Review.ROTATE_RIGHT,
+            lambda: self.rotate(-1),
+            icon="rotate_right",
+            icon_only=True,
+        )
+        # 削除したページは墨消しPDFに入れない。表示しているページが削除したページなら、
+        # 名前が「削除を取り消す」に変わる（update_state）
+        self.act_delete_page = act(
+            texts.Review.PAGE_DELETE, lambda: self.toggle_page_deleted(), icon="delete"
+        )
+
+    def _build_undo_actions(self) -> None:
+        """元に戻す・やり直すのボタン"""
+        self.act_undo = self.undo.createUndoAction(self, render(texts.Common.UNDO))
+        self.act_undo.setShortcut(QKeySequence.StandardKey.Undo)
+        self.act_redo = self.undo.createRedoAction(self, render(texts.Common.REDO))
+        self.act_redo.setShortcuts(
+            [QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")]
+        )
+        for a, name, tip in (
+            (self.act_undo, "undo", texts.Review.UNDO_TIP),
+            (self.act_redo, "redo", texts.Review.REDO_TIP),
+        ):
+            self.tool_bar.addAction(a)
+            a.setToolTip(render(tip))
+            self.tool_icons.append((a, name, True))
+        # 元に戻す履歴は、戻せるかどうかでボタンを自分で押せるようにする。出力中は押せないままにするため、
+        # 履歴が変わったときにも押せるかどうかを決め直す（この接続は、履歴の接続の後に動く）
+        self.undo.canUndoChanged.connect(self._sync_undo_actions)
+        self.undo.canRedoChanged.connect(self._sync_undo_actions)
+
+    def _build_export_button(self) -> None:
+        """出力のボタン（ツールバーの右端）。キー（Ctrl+S）と押せるかどうかは、操作（act_export）で持つ"""
+        self.act_export = QAction(render(texts.Review.EXPORT_LABEL), self)
         self.act_export.setShortcuts([QKeySequence("Ctrl+S")])
         self.act_export.triggered.connect(self.export_flow.export_dialog)
         self.addAction(self.act_export)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        bar.addWidget(spacer)
+        self.tool_bar.addWidget(spacer)
         self.export_button = widgets.make_primary(
-            QPushButton(tr(reviewtext.EXPORT_LABEL))
+            QPushButton(render(texts.Review.EXPORT_LABEL))
         )
         self.export_button.clicked.connect(self.act_export.trigger)
-        bar.addWidget(self.export_button)
-        # 自動の確認で見分けるための、言語によらない名前（起動の画面と同じ決まり。launcher.py）。ツールバーの操作は、
-        # ツールバーが操作ごとに作るボタンにも付ける（UI オートメーションで見えるのはボタンのほう）
+        self.tool_bar.addWidget(self.export_button)
+
+    def _name_actions(self, zooms: list[tuple[QAction, str]]) -> None:
+        """自動の確認で見分けるための、言語によらない名前（起動の画面と同じ決まり。launcher.py）。ツールバーの操作は、
+        ツールバーが操作ごとに作るボタンにも付ける（UI オートメーションで見えるのはボタンのほう）"""
+        bar = self.tool_bar
         named = [
             (self.act_open, "open_files"),
             (self.act_open_folder, "open_folder"),
@@ -342,7 +379,6 @@ class MainWindow(QMainWindow):
         bar.setObjectName("tool_bar")
         self.act_export.setObjectName("export")
         self.export_button.setObjectName("export")
-        self._apply_icons()
 
     def _apply_icons(self):
         """ツールバーの記号を描く。記号の書体がなければ、すべて文字だけにする"""
@@ -350,17 +386,17 @@ class MainWindow(QMainWindow):
 
     def _build_legend(self):
         """凡例（色見本付き）と「操作の説明」のボタン"""
-        bar = QToolBar(tr("凡例"))
+        bar = QToolBar(render(texts.Review.LEGEND_TITLE))
         bar.setMovable(False)
         for color, dashed, text in LEGEND:
             bar.addWidget(widgets.Swatch(color, dashed))
-            label = QLabel(tr(text))
+            label = QLabel(render(text))
             label.setContentsMargins(4, 0, 16, 0)
             bar.addWidget(label)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         bar.addWidget(spacer)
-        self.help_button = QPushButton(tr("操作の説明"))
+        self.help_button = QPushButton(render(texts.Review.HELP_TITLE))
         self.help_button.setObjectName("help")
         self.help_button.clicked.connect(self.show_help)
         bar.addWidget(self.help_button)
@@ -369,7 +405,9 @@ class MainWindow(QMainWindow):
         self.legend_bar = bar
 
     def show_help(self):
-        QMessageBox.information(self, tr(APP_NAME), reviewtext.help_text())
+        QMessageBox.information(
+            self, render(texts.Common.APP_NAME), render(reviewpresenter.help_text())
+        )
 
     def changeEvent(self, event):
         """Windows のライトとダークが変わったら、記号を描き直す（ラベルの色は、ラベルが自分で直す）"""
@@ -392,7 +430,10 @@ class MainWindow(QMainWindow):
         start = remembered_folder(OPEN_FOLDER_KEY)
         with widgets.dialog():
             names, _ = QFileDialog.getOpenFileNames(
-                self, tr("開く"), start, filetypes.file_filter()
+                self,
+                render(texts.Common.OPEN),
+                start,
+                render(filetypes.file_filter()),
             )
         if names:
             self.open_paths([Path(n) for n in names])
@@ -402,7 +443,9 @@ class MainWindow(QMainWindow):
             return
         start = remembered_folder(OPEN_FOLDER_KEY)
         with widgets.dialog():
-            name = QFileDialog.getExistingDirectory(self, tr(uitext.OPEN_FOLDER), start)
+            name = QFileDialog.getExistingDirectory(
+                self, render(texts.Common.OPEN_FOLDER), start
+            )
         if name:
             self.open_paths([Path(name)])
 
@@ -425,7 +468,7 @@ class MainWindow(QMainWindow):
         選ぶダイアログを出す（やめたら開かない）。
         """
         if paths:
-            settings().setValue(OPEN_FOLDER_KEY, str(paths[0].parent))
+            set_value(OPEN_FOLDER_KEY, str(paths[0].parent))
         selection = folders.Selection(paths)
         depth: int | None = 0
         if selection.has_subfolders:
@@ -469,9 +512,9 @@ class MainWindow(QMainWindow):
         if choice != forms_choice() or loaded.off != forms_off():
             self.read_forms()
             return
-        if text := loaded.blocking_text():
+        if (text := loaded.blocking_text()) is not None:
             self.opening = None
-            QMessageBox.warning(self, tr(APP_NAME), text)
+            QMessageBox.warning(self, render(texts.Common.APP_NAME), render(text))
             self.update_state()
             return
         self.open_with_forms(request, loaded)
@@ -483,8 +526,10 @@ class MainWindow(QMainWindow):
             self.opener.cancel()
         opener = FileOpener(self)
         self.opener = opener
-        dialog = QProgressDialog(tr(reviewtext.OPENING), tr("やめる"), 0, 0, self)
-        dialog.setWindowTitle(tr(APP_NAME))
+        dialog = QProgressDialog(
+            render(texts.Review.OPENING_LABEL), render(texts.Common.CANCEL), 0, 0, self
+        )
+        dialog.setWindowTitle(render(texts.Common.APP_NAME))
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
         dialog.setMinimumDuration(OPEN_PROGRESS_MS)
         dialog.setAutoClose(False)
@@ -508,8 +553,8 @@ class MainWindow(QMainWindow):
         forms: formstore.Loaded,
         opened: review.Opened | None,
     ):
-        """裏のスレッドでファイルを開き終わったとき。やめたとき（opened が None）は何も開かず、開いていたファイルを
-        そのまま残す"""
+        """ファイルを開き終えた結果を受け取り、開けなかったファイルを知らせて、開いたファイルに切り替える。やめたとき
+        （opened が None）と、開けたファイルがないときは、開いていたファイルをそのまま残す"""
         dialog.canceled.disconnect()
         dialog.reset()
         dialog.close()
@@ -521,21 +566,19 @@ class MainWindow(QMainWindow):
         if opened is None:
             self.update_state()
             return
-        docs, failed = opened.docs, opened.failed
-        if failed:
-            QMessageBox.warning(
-                self,
-                tr(APP_NAME),
-                review.open_failure_text(failed, bool(docs), opened.skipped),
-            )
-        if not docs:
-            if not failed:
-                QMessageBox.warning(
-                    self, tr(APP_NAME), review.no_files_text(opened.skipped)
-                )
+        if (text := reviewpresenter.opened_text(opened)) is not None:
+            QMessageBox.warning(self, render(texts.Common.APP_NAME), render(text))
+        if not opened.docs:
             self.update_state()
             return
-        self.skipped = opened.skipped
+        self.switch_documents(opened.docs, opened.skipped, forms)
+
+    def switch_documents(
+        self, docs: list[Document], skipped: list[str], forms: formstore.Loaded
+    ) -> None:
+        """開いたファイル docs に切り替え、前のファイルの作業の状態（解析の依頼・作業画像・キャッシュ・元に戻す履歴）を
+        捨てて、解析を始める。skipped は、除いた墨消し済みのPDF"""
+        self.skipped = skipped
         self.analyzer.clear()
         self.token = object()
         self.forms = forms
@@ -575,7 +618,7 @@ class MainWindow(QMainWindow):
     def start_analysis(self, jobs: list[AnalysisJob]):
         self.analyzer.submit(self.token, jobs)
 
-    def page_analyzed(self, token, index, result, error):
+    def page_analyzed(self, token, index, result, failure):
         if token != self.token:
             return  # 前に開いていたファイルの結果
         st = self.pages[index]
@@ -587,7 +630,7 @@ class MainWindow(QMainWindow):
             self.cache.drop(index)
             self.cache.put(index, result.work, self.deleted_flags())
             result = result.without_work()
-        st.result, st.error = result, error
+        st.result, st.failure = result, failure
         self.check_memory()
         if index == self.current:
             self.show_current()
@@ -635,7 +678,7 @@ class MainWindow(QMainWindow):
             export.check_unchanged(st.doc.path, st.doc.stamp)
         except export.ExportError as e:
             if index == self.current:
-                self.view.show_page(None, str(e))
+                self.view.show_page(None, render(e.text))
             return
         self.drawing.add(index)
         token, res = self.token, st.result
@@ -663,9 +706,7 @@ class MainWindow(QMainWindow):
             pass  # 描いているあいだに回した（新しい解析の結果を待つ）
         elif error is not None:
             if index == self.current:
-                self.view.show_page(
-                    None, tr(uitext.NOT_DRAWN, error=f"{type(error).__name__}: {error}")
-                )
+                self.view.show_page(None, render(reviewpresenter.not_drawn_text(error)))
         elif image.shape[:2] == tuple(st.result.work_shape):
             self.cache.put(index, image, self.deleted_flags())
             if index == self.current:
@@ -723,7 +764,7 @@ class MainWindow(QMainWindow):
             self.cache.trim(self.deleted_flags())
             st = self.pages[index]
             # まだ解析していないページは、そこから先に解析する（削除したページは、解析を待たない）
-            if not st.ready and not st.error and not st.deleted:
+            if not st.ready and st.error is None and not st.deleted:
                 self.analyzer.prioritize(self.token, index)
             self.show_current()
             self.prefetch()
@@ -731,25 +772,13 @@ class MainWindow(QMainWindow):
 
     def show_current(self):
         st = self.pages[self.current]
-        if st.error:
-            hint = tr(
-                "削除したので、このファイルのほかのページを出力できます。"
-                if st.deleted
-                else "このページを削除すると、このファイルのほかのページを出力できます。"
-            )
-            self.view.show_page(
-                None,
-                tr(
-                    "このページを処理できませんでした。\n{error}\n\n{hint}",
-                    error=st.error,
-                    hint=hint,
-                ),
-            )
+        if st.error is not None:
+            self.view.show_page(None, render(reviewpresenter.failed_page_text(st)))
         elif st.result is None:
-            self.view.show_page(None, tr(uitext.ANALYZING))
+            self.view.show_page(None, render(texts.Common.ANALYZING))
         elif (work := self.cache.get(self.current)) is None:
             # 手放したページは、描き直してから表示する
-            self.view.show_page(None, tr(uitext.PREPARING))
+            self.view.show_page(None, render(texts.Review.VIEW_PREPARING))
             self.request_work(self.current)
         else:
             st.viewed = True
@@ -757,14 +786,17 @@ class MainWindow(QMainWindow):
         # 削除したページ・向き・要確認の文は、ページの上の帯に出す（削除したページなら、画像の有無（解析中・
         # 処理できない）に関係なく出す）
         self.banner.set_messages(
-            [(text, widgets.Tone(t)) for text, t in reviewtext.page_messages(st)]
+            [
+                (render(text), widgets.Tone(t))
+                for text, t in reviewpresenter.page_messages(st)
+            ]
         )
         item = self.page_items[self.current]
         if self.page_list.currentItem() is not item:
             self.page_list.blockSignals(True)
             self.page_list.setCurrentItem(item)
             self.page_list.blockSignals(False)
-        self.setWindowTitle(f"{st.doc.path.name} - {tr(APP_NAME)}")
+        self.setWindowTitle(f"{st.doc.path.name} - {render(texts.Common.APP_NAME)}")
 
     def boxes_changed(self, page):
         """範囲が変わったとき。変わったページを表示し、そのファイルを未出力に戻す"""
@@ -781,8 +813,8 @@ class MainWindow(QMainWindow):
 
     def editing_locked(self) -> bool:
         """今のファイルを編集する操作を受け付けない（出力のあいだと、ファイルを開くために様式のフォルダを読んで
-        いるあいだ。reviewtext.editing_locked）"""
-        return reviewtext.editing_locked(self.exporting, self.opening)
+        いるあいだ。reviewpresenter.editing_locked）"""
+        return reviewpresenter.editing_locked(self.exporting, self.opening)
 
     def boxes_locked(self) -> bool:
         return self.editing_locked() or self.pages[self.current].deleted
@@ -823,16 +855,14 @@ class MainWindow(QMainWindow):
             token = self.token
             if not widgets.ask(
                 self,
-                tr(APP_NAME),
-                tr(
-                    "このページで解除・追加した内容は消え、墨消しする欄を決め直します。回しますか？"
-                ),
+                render(texts.Common.APP_NAME),
+                render(texts.Review.ROTATE_QUESTION),
             ):
                 return
             if not self.still(token, st) or st.result is None or st.deleted:
                 return
         turns = (st.result.quarter_turns + delta) % 4
-        st.result, st.error, st.viewed = None, "", False
+        st.result, st.failure, st.viewed = None, None, False
         self.cache.drop(self.current)
         st.doc.exported = False
         self.undo.clear()  # 回したページの範囲は作り直すため、元に戻す履歴も消す
@@ -866,13 +896,8 @@ class MainWindow(QMainWindow):
             token = self.token
             if not widgets.ask(
                 self,
-                tr(APP_NAME),
-                tr(
-                    "{file} の {number}ページを削除しますか？\n"
-                    "削除したページは、墨消しPDFに入れません（削除は取り消せます）。",
-                    file=st.doc.path.name,
-                    number=st.number + 1,
-                ),
+                render(texts.Common.APP_NAME),
+                render(reviewpresenter.delete_question(st)),
             ):
                 return
             if not self.still(token, st) or st.deleted:
@@ -908,9 +933,7 @@ class MainWindow(QMainWindow):
         deleted = st.deleted
         # 削除の項目には、一覧で Delete キーでも削除できることを右端に示す（タブの後ろの文は、キーの
         # 表示として右端に出る。キーの割り当てはしない）
-        action = menu.addAction(
-            tr(PAGE_UNDELETE) if deleted else f"{tr(PAGE_DELETE)}\tDelete"
-        )
+        action = menu.addAction(render(reviewpresenter.delete_menu_text(deleted)))
         # 押したときに、メニューを出したときのファイルのページかを確かめる
         action.triggered.connect(
             lambda: (
@@ -941,43 +964,40 @@ class MainWindow(QMainWindow):
     # 状態の表示
 
     def can_export(self) -> bool:
-        """出力できる（reviewtext.can_export）"""
-        return reviewtext.can_export(self.docs, self.exporting, self.opening)
+        """出力できる（reviewpresenter.can_export）"""
+        return reviewpresenter.can_export(self.docs, self.exporting, self.opening)
 
     def update_state(self):
         for d, top in zip(self.docs, self.doc_items):
-            set_row(top, reviewtext.doc_parts(d))
+            set_row(top, reviewpresenter.doc_parts(d))
         for st, item in zip(self.pages, self.page_items):
-            set_row(item, reviewtext.page_parts(st))
+            set_row(item, reviewpresenter.page_parts(st))
             font = item.font(0)
             font.setBold(st.ready and not st.viewed)
             item.setFont(0, font)
-        a = reviewtext.actions(
+        a = reviewpresenter.actions(
             self.docs, self.pages, self.current, self.exporting, self.opening
         )
         self.act_prev.setEnabled(a.prev)
         self.act_next.setEnabled(a.next)
         self.act_left.setEnabled(a.turn)
         self.act_right.setEnabled(a.turn)
-        self.act_delete_page.setText(
-            tr(PAGE_UNDELETE if a.page_deleted else PAGE_DELETE)
-        )
-        self.act_delete_page.setToolTip(
-            tr(PAGE_UNDELETE if a.page_deleted else PAGE_DELETE_TIP)
-        )
+        delete_text, delete_tip = reviewpresenter.delete_texts(a.page_deleted)
+        self.act_delete_page.setText(render(delete_text))
+        self.act_delete_page.setToolTip(render(delete_tip))
         self.act_delete_page.setEnabled(a.delete_page)
         self.act_open.setEnabled(a.open)
         self.act_open_folder.setEnabled(a.open)
         self._sync_undo_actions()
-        self.act_export.setText(reviewtext.export_text(a.export_count))
+        self.act_export.setText(render(reviewpresenter.export_text(a.export_count)))
         self.act_export.setEnabled(a.export)
         self.export_button.setText(self.act_export.text())
         self.export_button.setEnabled(self.act_export.isEnabled())
         cur = self.pages[self.current] if self.pages and self.current >= 0 else None
-        parts = reviewtext.status_parts(
+        parts = reviewpresenter.status_parts(
             self.docs, self.pages, cur, self.forms, self.skipped
         )
-        waits = reviewtext.wait_parts(
+        waits = reviewpresenter.wait_parts(
             self.preload_error,
             self.ready,
             self.pending,
@@ -985,7 +1005,7 @@ class MainWindow(QMainWindow):
             self.opener is not None,
         )
         self.status.set_parts(
-            [(t, widgets.Tone(k), tip) for t, k, tip in waits + parts]
+            [(render(t), widgets.Tone(k), render(tip)) for t, k, tip in waits + parts]
         )
 
     def _sync_undo_actions(self, *_):
@@ -1002,11 +1022,8 @@ class MainWindow(QMainWindow):
             return True
         return widgets.ask(
             self,
-            tr(APP_NAME),
-            tr(
-                "墨消しPDFをまだ出力していないファイルが{count}件あります。作業を破棄しますか？",
-                count=left,
-            ),
+            render(texts.Common.APP_NAME),
+            render(reviewpresenter.discard_question(left)),
         )
 
     def closeEvent(self, event):
@@ -1044,7 +1061,7 @@ class OpenRequest:
 
 def open_progress(dialog: QProgressDialog, count: int, total: int) -> None:
     """ファイルを開く途中の進み具合を出す（workers.FileOpener.progress）"""
-    dialog.setLabelText(reviewtext.opening_text(count, total))
+    dialog.setLabelText(render(reviewpresenter.opening_text(count, total)))
     if total >= 0:
         dialog.setMaximum(total)
         dialog.setValue(count)
@@ -1069,9 +1086,12 @@ def drop_documents(docs: list[Document]) -> None:
         doc.pages = []
 
 
-def set_row(item: QTreeWidgetItem, parts: tuple[str, list[tuple[str, str]]]) -> None:
-    """一覧の行に、文とラベルを入れる（widgets.LabelDelegate が描く）。表示の文は、それをつないだもの"""
+def set_row(item: QTreeWidgetItem, parts) -> None:
+    """一覧の行に、文とラベル（reviewpresenter.doc_parts・page_parts）を文にして入れる（widgets.LabelDelegate が
+    描く）。表示の文は、それをつないだもの"""
     text, labels = parts
-    item.setText(0, reviewtext.joined(parts))
-    item.setData(0, widgets.LabelDelegate.MAIN_ROLE, text)
-    item.setData(0, widgets.LabelDelegate.LABELS_ROLE, labels)
+    item.setText(0, render(reviewpresenter.joined(parts)))
+    item.setData(0, widgets.LabelDelegate.MAIN_ROLE, render(text))
+    item.setData(
+        0, widgets.LabelDelegate.LABELS_ROLE, [(render(t), k) for t, k in labels]
+    )

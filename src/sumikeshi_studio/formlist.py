@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """様式の一覧と、その操作
 
-様式のフォルダの読み書きは裏のスレッド（workers.Background）で、用紙を置き換えるときの新しいページと今の見本の
-位置合わせは解析のプロセス（workers.Analyzer.call）で行い、画面を止めない。共有フォルダにつながらないと、
+様式のフォルダの読み書きは裏のスレッド（backend.Background）で、用紙を置き換えるときの新しいページと今の見本の
+位置合わせは解析のプロセス（backend.Analyzer.call）で行い、画面を止めない。共有フォルダにつながらないと、
 読み書きに数十秒かかることがあるため。処理のあいだは、操作のボタンを押せなくし、様式の画面（formswin.py）は
 閉じる操作を受け付けない。
 
@@ -29,21 +29,20 @@ from . import (
     analysis,
     formeditor,
     formsave,
-    formstext,
+    formspresenter,
     formstore,
-    i18n,
-    uitext,
+    texts,
     widgets,
 )
-from .formstext import (
-    done_with_warnings,
+from .formspresenter import (
     form_cells,
     form_rows,
     form_status,
     load_failed,
 )
 from .formstore import FormSpec, Loaded
-from .i18n import tr
+from .i18n import render
+from .message import Msg
 from .prefs import forms_choice
 from .widgets import Tone
 
@@ -57,14 +56,14 @@ def read_template(spec: FormSpec):
 
 
 COLUMNS = [
-    "名前",
-    "版",
-    "保存した日時",
-    "保存した人",
-    "墨消しする範囲",
-    "見本から消す範囲",
-    "題名の語",
-    "状態",
+    texts.Forms.NAME_COLUMN,
+    texts.Forms.REVISION_COLUMN,
+    texts.Forms.SAVED_AT_COLUMN,
+    texts.Forms.SAVED_BY_COLUMN,
+    texts.Forms.FIELDS_COLUMN,
+    texts.Forms.ERASE_COLUMN,
+    texts.Forms.WORDS_COLUMN,
+    texts.Forms.STATUS_COLUMN,
 ]
 
 
@@ -83,8 +82,9 @@ class FormListPanel(QWidget):
         on_replace=None,
         parent: QWidget | None = None,
     ):
+        """様式の一覧と操作のボタンを作って並べ、様式のフォルダの読み込みを始める"""
         super().__init__(parent)
-        self.session = session  # 解析のプロセス・裏の処理・使う OCR（session.Session）
+        self.session = session  # 解析のプロセス・裏の処理・使う OCR（backend.Session）
         self.on_register = on_register  # 新しい様式を登録する（引数なし）
         self.on_replace = on_replace  # 新しい用紙に置き換える（引数は様式）
         self.loaded: Loaded | None = None
@@ -94,7 +94,7 @@ class FormListPanel(QWidget):
         self.folder_label = QLabel()
         self.folder_label.setWordWrap(True)
         self.table = QTableWidget(0, len(COLUMNS))
-        self.table.setHorizontalHeaderLabels([tr(c) for c in COLUMNS])
+        self.table.setHorizontalHeaderLabels([render(c) for c in COLUMNS])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -104,12 +104,14 @@ class FormListPanel(QWidget):
         self.table.doubleClicked.connect(lambda _: self.edit())
         self.status = QLabel()
         self.status.setWordWrap(True)
-        self.b_edit = QPushButton(tr("編集"))
+        self.b_edit = QPushButton(render(texts.Forms.EDIT))
         # 「型の画像」は使う人に伝わりにくいため、用紙を置き換えると書く。ボタンの名前には「…」を付けない
-        self.b_replace = QPushButton(tr("用紙を置き換える"))
-        self.b_delete = QPushButton(tr("削除"))
+        self.b_replace = QPushButton(render(texts.Forms.REPLACE_IMAGE))
+        self.b_delete = QPushButton(render(texts.Forms.DELETE))
         # この画面の主なボタン
-        self.b_register = widgets.make_primary(QPushButton(tr("新しい様式を登録")))
+        self.b_register = widgets.make_primary(
+            QPushButton(render(texts.Forms.REGISTER))
+        )
         self.b_edit.clicked.connect(self.edit)
         self.b_replace.clicked.connect(self.replace_image)
         self.b_delete.clicked.connect(self.delete)
@@ -130,7 +132,7 @@ class FormListPanel(QWidget):
             buttons.addWidget(b)
         buttons.addStretch()
         buttons.addWidget(self.b_register)
-        group = QGroupBox(tr("様式", context="一覧の題名"))
+        group = QGroupBox(render(texts.Forms.LIST_TITLE))
         group_layout = QVBoxLayout(group)
         group_layout.addWidget(self.folder_label)
         group_layout.addWidget(self.table, 1)
@@ -145,7 +147,7 @@ class FormListPanel(QWidget):
 
     def reload(self):
         choice = forms_choice()
-        self.set_busy(True, tr(uitext.FORMS_READING))
+        self.set_busy(True, texts.Common.FORMS_READING)
         self.session.background.run(
             formstore.load,
             choice,
@@ -165,26 +167,27 @@ class FormListPanel(QWidget):
         if error is not None:
             loaded = load_failed(error, choice)
         self.loaded = loaded
-        self.folder_label.setText(formstext.folder_label(loaded.folder, loaded.origin))
+        self.folder_label.setText(
+            render(formspresenter.folder_label(loaded.folder, loaded.origin))
+        )
         if loaded.error:
-            self.status.setText(loaded.error)
+            self.status.setText(render(loaded.error))
         self.rows = form_rows(loaded)
         self.table.setRowCount(len(self.rows))
         self.cell_texts = []
         state_column = len(COLUMNS) - 1
         for r, (form_id, spec, problem) in enumerate(self.rows):
-            texts = form_cells(spec, problem)
-            self.cell_texts.append(texts)
-            for c, text in enumerate(texts):
+            cells = [render(c) for c in form_cells(spec, problem)]
+            self.cell_texts.append(cells)
+            for c, text in enumerate(cells):
                 # 状態の列は、ラベルをセルに置く（表の文は空にする）
                 item = QTableWidgetItem("" if c == state_column else text)
-                if c == COLUMNS.index("版") and spec is not None and spec.saved_with:
-                    item.setToolTip(
-                        tr("保存したツール：{version}", version=spec.saved_with)
-                    )
+                tip = formspresenter.saved_with_tip(spec)
+                if c == COLUMNS.index(texts.Forms.REVISION_COLUMN) and tip is not None:
+                    item.setToolTip(render(tip))
                 self.table.setItem(r, c, item)
             text, tone = form_status(spec, problem)
-            label = widgets.StatusLabel(text, Tone(tone))
+            label = widgets.StatusLabel(render(text), Tone(tone))
             cell = QWidget()
             cell_layout = QHBoxLayout(cell)
             cell_layout.setContentsMargins(4, 1, 4, 1)
@@ -204,51 +207,47 @@ class FormListPanel(QWidget):
         return self.rows[rows[0].row()] if rows else (None, None, None)
 
     def update_buttons(self):
-        a = formstext.list_actions(*self.selected(), self.busy, self.loaded)
+        a = formspresenter.list_actions(*self.selected(), self.busy, self.loaded)
         self.b_edit.setEnabled(a.edit)
         self.b_replace.setEnabled(a.replace)
         self.b_delete.setEnabled(a.delete)
-        if a.status is not None:
-            self.status.setText(a.status)
+        if not self.busy:  # 読み書きしている途中は、その処理の文を出したままにする
+            self.status.setText(render(a.status) if a.status is not None else "")
         self.b_register.setEnabled(a.register)
         # 登録・置き換えは、用紙を選ぶ流れを持つ画面に置いたときだけ出す
         self.b_register.setVisible(self.on_register is not None)
         self.b_replace.setVisible(self.on_replace is not None)
 
-    def set_busy(self, busy: bool, text: str = ""):
+    def set_busy(self, busy: bool, text: Msg | str = ""):
         self.busy = busy
-        self.status.setText(text)
+        self.status.setText(render(text))
         self.update_buttons()
 
     def folder_ready(self) -> bool:
         """様式のフォルダを読めた。読めなければ、その理由を出す"""
-        if self.loaded is None or self.loaded.folder is None or self.loaded.error:
-            text = (
-                self.loaded.error
-                if self.loaded
-                else tr("様式のフォルダを読んでいます。")
-            )
-            QMessageBox.information(
-                self, tr(formeditor.TITLE), text or tr("様式のフォルダがありません。")
-            )
+        if (problem := formspresenter.folder_problem(self.loaded)) is not None:
+            QMessageBox.information(self, render(texts.Forms.FORM), render(problem))
             return False
         return True
 
-    def done_then_reload(self, failed: str, done: str, warnings: list[str]):
-        """削除が終わったとき。failed はできなかったときの文（{error} に理由を入れる。翻訳できるよう、
-        操作の語を文につながずに文全体を渡す）、done はできたときの文。warnings は、移した後の処理でできなかったこと"""
+    def deleted_then_reload(self, warnings: list[Msg]):
+        """削除が終わったとき。warnings は、移した後の処理でできなかったこと"""
 
         def callback(_result, error):
             self.set_busy(False)
             if error is not None:
-                QMessageBox.warning(self, tr(formeditor.TITLE), tr(failed, error=error))
+                QMessageBox.warning(
+                    self,
+                    render(texts.Forms.FORM),
+                    render(formspresenter.delete_failed_text(error)),
+                )
             else:
                 self.changed = True
                 if warnings:
                     QMessageBox.warning(
                         self,
-                        tr(formeditor.TITLE),
-                        done_with_warnings(tr(done), warnings),
+                        render(texts.Forms.FORM),
+                        render(formspresenter.deleted_text(warnings)),
                     )
             self.reload()
 
@@ -268,7 +267,7 @@ class FormListPanel(QWidget):
         _, spec, _ = self.selected()
         if spec is None or not self.folder_ready():
             return
-        self.set_busy(True, tr("見本の画像を読んでいます…"))
+        self.set_busy(True, render(texts.Forms.TEMPLATE_READING))
         self.session.background.run(
             read_template,
             spec,
@@ -288,13 +287,8 @@ class FormListPanel(QWidget):
         if error is not None:
             QMessageBox.warning(
                 self,
-                tr(formeditor.TITLE),
-                str(error)
-                if isinstance(error, formstore.FormError)
-                else tr(
-                    "見本の画像を読めません。{error}",
-                    error=f"{type(error).__name__}: {error}",
-                ),
+                render(texts.Forms.FORM),
+                render(formspresenter.template_failed_text(error)),
             )
             return
         editor = formeditor.FormEditor(
@@ -330,7 +324,7 @@ class FormListPanel(QWidget):
         新しいページを今の型と位置合わせし、成り立てば、今の範囲を新しいページの上に移したものを初めの値に
         する。
         """
-        self.set_busy(True, tr("新しいページを、今の見本と位置合わせしています…"))
+        self.set_busy(True, render(texts.Forms.ALIGNING))
         self.session.analyzer.call(
             analysis.move_ranges,
             page.result.work,
@@ -340,36 +334,11 @@ class FormListPanel(QWidget):
 
     def open_replacing(self, spec: FormSpec, page, moved, error):
         self.set_busy(False)
-        if moved is not None:
-            fields, erase = moved
-            notice = tr(
-                "今の見本と位置合わせできたので、今の範囲を新しいページの上に移しました。位置を確かめてください。"
-            )
-            lost = [
-                new.name
-                for old, new in zip(spec.fields, fields)
-                if set(formstore.frame_pairs(old)) - set(new.frame or ())
-            ]
-            if lost:  # 前の記録で枠の線があった組の線が、新しいページで見つからない
-                notice = i18n.sentences(
-                    notice,
-                    tr(
-                        "新しいページで、次の範囲の枠の線が見つかりませんでした：{names}。"
-                        "「枠の線」の列を確かめてください。",
-                        names=i18n.join(lost),
-                        count=len(lost),
-                    ),
-                )
-        else:
-            fields, erase = list(spec.fields), list(spec.erase)
-            notice = tr(
-                "今の見本と位置合わせできなかったので、今の範囲の座標をそのまま置きました。"
-                "範囲の位置を確かめ、ずれていれば動かしてください。"
-            )
-            if error is not None:
-                notice += tr("（{error}）", error=error)
+        fields, erase = moved if moved is not None else (spec.fields, spec.erase)
+        fields, erase = list(fields), list(erase)
+        notice = formspresenter.replacing_notice(spec, moved, error)
         # 範囲を描く画面を開く前に、移した範囲の記入と、写真などで歪んだ画像と、低い解像度を確かめる（登録と同じ）
-        self.set_busy(True, tr("新しいページを確かめています…"))
+        self.set_busy(True, render(texts.Forms.PAGE_CHECKING))
         self.session.analyzer.call(
             analysis.check_page,
             page.result.work,
@@ -383,11 +352,11 @@ class FormListPanel(QWidget):
         self, spec: FormSpec, page, fields, erase, notice, check, error
     ):
         self.set_busy(False)
-        warnings = formeditor.page_check_warnings(
+        warnings = formspresenter.page_check_warnings(
             check, error, formeditor.page_dpi(page)
         )
         if warnings and not formeditor.ask(
-            self, "\n".join([*warnings, tr(formstext.REPLACE_QUESTION)])
+            self, render(formspresenter.replace_question(warnings))
         ):
             return
         editor = formeditor.FormEditor(
@@ -408,19 +377,12 @@ class FormListPanel(QWidget):
         form_id, spec, problem = self.selected()
         if form_id is None or not self.folder_ready():
             return
-        name = spec.name if spec else problem.name or problem.file
         if not formeditor.ask(
-            self,
-            tr(
-                "様式「{name}」を削除しますか？\n"
-                "様式のファイルは、様式のフォルダの「history」に移します。"
-                "様式のフォルダを使う全員の PC で、この様式を使わなくなります。",
-                name=name,
-            ),
+            self, render(formspresenter.delete_question(spec, problem))
         ):
             return
-        self.set_busy(True, tr("削除しています…"))
-        warnings: list[str] = []
+        self.set_busy(True, render(texts.Forms.DELETING))
+        warnings: list[Msg] = []
         self.session.background.run(
             formsave.move_to_history,
             self.loaded.folder,
@@ -428,7 +390,5 @@ class FormListPanel(QWidget):
             formsave.OP_DELETE,
             None,
             warnings,
-            callback=self.done_then_reload(
-                "削除できませんでした。{error}", "削除しました", warnings
-            ),
+            callback=self.deleted_then_reload(warnings),
         )

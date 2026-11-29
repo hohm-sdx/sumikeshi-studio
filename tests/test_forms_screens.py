@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from conftest import cached_analyze
+from conftest import cached_analyze, note_shown, shown
 from gui import (
     Qt,
     QtCore,
@@ -27,6 +27,8 @@ from gui import (
     patch_ask,
     row_cells,
     select,
+    shortcut_table,
+    tab_order,
     use_forms_folder,
     wait,
     with_work,
@@ -38,15 +40,16 @@ from sumikeshi_studio import (
     formcheck,
     formeditor,
     formsave,
-    formstext,
+    formspresenter,
     formstore,
     formswin,
     i18n,
     imaging,
     pipeline,
     prefs,
-    reviewtext,
+    reviewpresenter,
     rulings,
+    texts,
     variants,
     widgets,
 )
@@ -107,11 +110,11 @@ def test_template_image_is_checked_as_png_before_decoding(tmp_path, monkeypatch)
     for label, data in replaced.items():
         spec.image_path().write_bytes(data)
         for read in (formlist.read_template, lambda s: align.templates([s])):
-            with pytest.raises(
-                formstore.FormError,
-                match="様式「置き換わる様式」の見本の画像を、画像として読めません",
-            ):
+            with pytest.raises(formstore.FormError) as caught:
                 read(spec)
+            assert shown(caught.value.text).startswith(
+                "様式「置き換わる様式」の見本の画像を、画像として読めません"
+            )
         assert decoded == [], label
 
 
@@ -134,7 +137,7 @@ def test_unreadable_template_image_is_told_once(window, tmp_path):
 def test_unreadable_forms_block_opening(window, files, tmp_path):
     """様式のフォルダや使う様式を読めなければ、ファイルを開かず、開いていたファイルもそのまま"""
     open_and_wait(window, [files[0]])
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(tmp_path / "つながらない"))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(tmp_path / "つながらない"))
     open_files(window, [files[1]])
     assert window.shown[-1].startswith(
         "様式のフォルダを読めないため、ファイルを開けません。"
@@ -220,7 +223,7 @@ def test_forms_folder_is_read_in_background(window, files, tmp_path, monkeypatch
     wait(window, lambda: len(calls) == 2)
     folder = tmp_path / "選び直した様式"
     install_bundled(folder)
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(folder))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(folder))
     gate.set()
     wait(window, lambda: window.opening is None)
     assert [c.path for c in calls[1:]] == [formstore.default_folder(), folder]
@@ -377,7 +380,7 @@ def test_register_form_from_page(window, scan, tmp_path, monkeypatch):
     # 次に開くファイルから、登録した様式で判別する
     open_and_wait(window, [scan("2026bun_08", angle=3)])
     res = window.pages[0].result
-    assert res.form == JUUTARU_NAME and len(res.boxes) == 1 and res.note == ""
+    assert res.form == JUUTARU_NAME and len(res.boxes) == 1 and note_shown(res) == ""
     assert f"帳票：{JUUTARU_NAME}（第1版、" in window.status.text()
 
 
@@ -525,7 +528,7 @@ def test_editor_checks_before_saving(window, files, tmp_path, monkeypatch):
         assert not any("ほかの様式にもあります" in text for text, _ in asked)
         _, _, text, _, yes, no = confirms[-1]
         # 年分が同じ（どちらも令和9年分）なので、年分を足しても見分けられず、案は作れない
-        assert text == formstext.unclear_text("扶養控除等申告書", "", ())
+        assert text == shown(formspresenter.unclear_text("扶養控除等申告書", "", ()))
         assert (yes, no) == ("保存する", "保存しない")
         confirm_answer[0] = True
         real_build = analysis.build_form
@@ -538,7 +541,7 @@ def test_editor_checks_before_saving(window, files, tmp_path, monkeypatch):
         answer[0] = box.No  # 描いた範囲の記入の警告：いいえ
         save(ed)
         assert asked[-1][0] == "\n".join(
-            [*formstext.save_warnings(["本人"], 6000), "保存しますか？"]
+            [*shown(formspresenter.save_warnings(["本人"], 6000)), "保存しますか？"]
         )
         monkeypatch.setattr(analysis, "build_form", real_build)
         answer_seq = [box.Yes] * 3
@@ -564,9 +567,37 @@ def test_editor_checks_before_saving(window, files, tmp_path, monkeypatch):
         0
     ]  # 範囲を描く画面を開く前の確かめ：記入した範囲の警告と、登録を続けるかの問い
     assert "に記入があるようです。" in entry
-    assert entry.endswith(formstext.REGISTER_QUESTION)
+    assert entry.endswith(shown(texts.Forms.REGISTER_QUESTION))
     assert opened[0].saved is None
     assert not list(folder.glob("u-*.json"))  # どの場合も保存していない
+
+
+def test_register_from_page_tells_when_forms_cannot_be_read(
+    window, scan, tmp_path, monkeypatch
+):
+    """ページから様式を登録するときに、様式のフォルダを読む処理が例外で終わったら、起動の画面・様式の一覧の画面と
+    同じく、「様式を読めませんでした。」の前置きを付けて知らせ、範囲を描く画面を開かない"""
+    use_forms_folder(tmp_path)
+    open_and_wait(window, [scan("2026bun_08")])
+    window.add_box((1074, 183, 410, 59))
+    box = QtWidgets.QMessageBox.StandardButton
+    ask_with(monkeypatch, [box.Yes, box.Yes])
+
+    def broken(choice, off=()):
+        raise RuntimeError("試験用の失敗")
+
+    monkeypatch.setattr(formstore, "load", broken)
+    opened = drive_editor(monkeypatch, window, lambda ed: False)
+    count = len(window.shown)
+    formeditor.register_from_page(window.session, with_work(window), window)
+    wait(
+        window,
+        lambda: len(window.shown) > count and window.session.background.running == 0,
+    )
+    assert window.shown[-1] == (
+        "様式を読めませんでした。想定していないエラーが起きました（RuntimeError）。"
+    )
+    assert opened == []
 
 
 def test_forms_list_shows_folder_when_loading_fails(window, tmp_path, monkeypatch):
@@ -580,7 +611,9 @@ def test_forms_list_shows_folder_when_loading_fails(window, tmp_path, monkeypatc
     dlg = list_dialog(window)
     assert dlg.folder_label.text() == f"様式のフォルダ：{folder}（選んだフォルダ）"
     assert "None" not in dlg.folder_label.text()
-    assert dlg.status.text() == "様式を読めませんでした。試験用の失敗"
+    assert dlg.status.text() == (
+        "様式を読めませんでした。想定していないエラーが起きました（RuntimeError）。"
+    )
 
 
 def test_edit_bundled_form(window, files, tmp_path, monkeypatch):
@@ -617,7 +650,7 @@ def test_editor_sets_line_match_limit(window, tmp_path, monkeypatch):
     folder = use_forms_folder(tmp_path)
     dlg = list_dialog(window)
     select(dlg, "nta-fuyou-r9")
-    texts = []
+    shown_texts = []
 
     def steps(ed):
         box = next(
@@ -625,9 +658,9 @@ def test_editor_sets_line_match_limit(window, tmp_path, monkeypatch):
             for b in ed.findChildren(QtWidgets.QGroupBox)
             if "バリエーション" in b.title()
         )
-        texts.append(box.title())
-        texts.extend(lab.text() for lab in box.findChildren(QtWidgets.QLabel))
-        texts.append(ed.lines_check.text())
+        shown_texts.append(box.title())
+        shown_texts.extend(lab.text() for lab in box.findChildren(QtWidgets.QLabel))
+        shown_texts.append(ed.lines_check.text())
         slider = ed.limit_slider
         assert ed.lines_check.isChecked() and slider.isEnabled()
         assert (slider.minimum(), slider.maximum(), slider.value()) == (2, 19, 13)
@@ -647,7 +680,7 @@ def test_editor_sets_line_match_limit(window, tmp_path, monkeypatch):
     opened = drive_editor(monkeypatch, window, steps)
     dlg.edit()
     wait(window, lambda: opened and not dlg.busy)
-    assert texts == [
+    assert shown_texts == [
         "この様式のバリエーションの判別",
         (
             "この様式と同じ帳票で、欄の追加などのカスタマイズによりレイアウトが少し違う用紙（この様式のバリエーション）を、"
@@ -946,7 +979,7 @@ def test_current_files_cannot_be_changed_while_forms_are_read(
 
     monkeypatch.setattr(formstore, "load", slow)
     # つながらない様式のフォルダを読んでいるあいだ（読み終わると、開くのをやめる）
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(tmp_path / "つながらない"))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(tmp_path / "つながらない"))
     window.open_paths([files[1]])
     wait(window, lambda: len(calls) == 1)
     assert "様式のフォルダを読んでいます…" in window.status.text()
@@ -1031,31 +1064,12 @@ def test_drag_tells_move_from_resize(window, files):
     assert got == ["moved", "resized"] and box.w > w and box.h > h
 
 
-def test_threads_are_released_after_they_end(window):
-    """裏のスレッド（起動の準備・出力）は、終わるのを待ってから手放す。動いている QThread を手放すと、
-    Qt が致命的なエラーにして強制終了するため"""
-    session = window.session
-    wait(
-        window, lambda: not session.threads
-    )  # 起動の準備のスレッドは、終わった後に手放した
-    order = []
-
-    class Thread:
-        def wait(self):
-            order.append(("待った", self in session.threads))
-
-    th = Thread()
-    session.threads.append(th)
-    session.release_thread(th)
-    assert order == [("待った", True)] and th not in session.threads
-
-
 def test_action_states(window, files):
-    """ツールバーのボタンを押せるかとボタンの文は、reviewtext.actions の値のとおりにする（状態ごとの値は、
+    """ツールバーのボタンを押せるかとボタンの文は、reviewpresenter.actions の値のとおりにする（状態ごとの値は、
     test_review.py の test_actions_follow_pages_and_locks で確かめる）。開く前と、2つ目のページを削除したとき"""
 
     def matches():
-        a = reviewtext.actions(
+        a = reviewpresenter.actions(
             window.docs, window.pages, window.current, window.exporting, window.opening
         )
         assert (window.act_prev.isEnabled(), window.act_next.isEnabled()) == (
@@ -1070,7 +1084,7 @@ def test_action_states(window, files):
         assert (
             window.act_open.isEnabled() == window.act_open_folder.isEnabled() == a.open
         )
-        export_text = reviewtext.export_text(a.export_count)
+        export_text = shown(reviewpresenter.export_text(a.export_count))
         assert window.act_export.text() == window.export_button.text() == export_text
         assert (
             window.act_export.isEnabled()
@@ -1117,13 +1131,15 @@ def test_forms_window_registers_from_file(new_launcher, two_pages, monkeypatch):
     assert titles == ["様式にする用紙の PDF・画像を選んでください"]
     shown_before = len(lw.shown)
     wait(lw, lambda: win.analyzing is None and 0 in win.results)
-    assert win.status.text() == formstext.pick_page_status(False, True, 2)
+    assert win.status.text() == shown(formspresenter.pick_page_status(False, True, 2))
     win.page_list.setCurrentRow(1)  # 2ページ目（保険料控除申告書）
     wait(lw, lambda: 1 in win.results)
     win.use_button.click()
     wait(lw, lambda: opened and not opened[0].busy and not win.panel.busy)
     # 配布用パッケージの保険料控除申告書の見本に類似しているので尋ねる（テストでは「新しい様式として登録を続ける」）
-    assert lw.shown[shown_before] == formstext.similar_text((bundled("nta-hoken-r8"),))
+    assert lw.shown[shown_before] == shown(
+        formspresenter.similar_text((bundled("nta-hoken-r8"),))
+    )
     assert opened[0].saved is not None
     assert "保険料控除申告書（独自）" in [r[1].name for r in win.panel.rows if r[1]]
     win.close()
@@ -1144,7 +1160,7 @@ def test_forms_window_asks_page_for_replace(new_launcher, two_pages, monkeypatch
     )
     win.panel.b_replace.click()
     wait(lw, lambda: win.analyzing is None and 0 in win.results)
-    assert win.status.text() == formstext.pick_page_status(False, False, 2)
+    assert win.status.text() == shown(formspresenter.pick_page_status(False, False, 2))
     assert win.use_button.isEnabled() and win.cancel_button.isEnabled()
     win.cancel_button.click()
     assert win.operation is None and win.status.text() == ""
@@ -1201,6 +1217,32 @@ def test_editor_freezes_contents_while_saving(window, files, tmp_path, monkeypat
     opened = drive_editor(monkeypatch, window, steps)
     formeditor.register_from_page(window.session, with_work(window), window)
     wait(window, lambda: opened and opened[0].saved is not None)
+
+
+def test_forms_window_shows_analyzing_in_screen_language(
+    new_launcher, two_pages, monkeypatch
+):
+    """様式の画面で用紙のページを解析しているあいだ、ページの表示の欄に、画面の言語の「解析しています…」を出す（英語の
+    画面では Analyzing…）"""
+    i18n.set_language(i18n.EN)
+    lw = new_launcher()
+    win = open_forms_window(lw)
+    held = []
+    real_call = win.session.analyzer.call
+    monkeypatch.setattr(
+        win.session.analyzer, "call", lambda *a, callback: held.append((a, callback))
+    )
+    monkeypatch.setattr(formswin, "choose_source", lambda *a: formswin.SOURCE_FILE)
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog, "getOpenFileName", lambda *a, **k: (str(two_pages), "")
+    )
+    win.panel.b_register.click()
+    assert held and win.analyzing == 0
+    items = [i for i in win.view.scene().items() if hasattr(i, "toPlainText")]
+    assert [i.toPlainText() for i in items] == ["Analyzing…"]
+    (args, callback), *_ = held
+    real_call(*args, callback=callback)  # 止めておいた解析を終える
+    wait(lw, lambda: win.analyzing is None)
 
 
 def test_forms_window_drops_result_of_previous_paper(
@@ -1291,7 +1333,7 @@ def test_paste_without_image_tells_how(new_launcher):
     win = open_forms_window(lw)
     QtWidgets.QApplication.clipboard().clear()
     win.paste_action.trigger()
-    assert lw.shown[-1] == formswin.NO_CLIPBOARD_IMAGE
+    assert lw.shown[-1] == shown(texts.Forms.NO_CLIPBOARD_IMAGE)
     assert win.operation is None
 
 
@@ -1327,7 +1369,7 @@ def test_forms_window_replaces_with_new_paper(new_launcher, scan, monkeypatch):
     wait(lw, lambda: opened and not opened[0].busy and not win.panel.busy)
     entry = asked[0][0]
     assert "に記入があるようです。" in entry and entry.endswith(
-        formstext.REPLACE_QUESTION
+        shown(texts.Forms.REPLACE_QUESTION)
     )
     saved = opened[0].saved
     h, w = page.work.shape
@@ -1357,8 +1399,10 @@ def test_replacing_stops_when_warning_is_declined(new_launcher, scan, monkeypatc
     win.panel.b_replace.click()
     wait(lw, lambda: asked and win.analyzing is None and not win.panel.busy)
     assert "に記入があるようです。" in asked[0][0] and opened == []
-    assert formeditor.page_check_warnings(None, RuntimeError("失敗"), None) == [
-        "記入と歪みを確かめられませんでした。失敗"
+    assert shown(
+        formspresenter.page_check_warnings(None, RuntimeError("失敗"), None)
+    ) == [
+        "記入と歪みを確かめられませんでした。想定していないエラーが起きました（RuntimeError）。"
     ]
 
 
@@ -1415,8 +1459,8 @@ def test_forms_window_asks_before_replacing_with_other_form(
     win.panel.b_replace.click()
     wait(lw, lambda: asked and win.analyzing is None and not win.panel.busy)
     _, _, text, _, yes, no = asked[0]
-    assert text == formstext.replace_text(
-        bundled("nta-hoken-r8"), bundled("nta-fuyou-r9")
+    assert text == shown(
+        formspresenter.replace_text(bundled("nta-hoken-r8"), bundled("nta-fuyou-r9"))
     )
     assert (yes, no) == ("置き換える", "やめる")
     assert opened == [] and win.operation is None
@@ -1426,20 +1470,20 @@ def test_editor_explains_title_words(window, files, monkeypatch):
     """範囲を描く画面の題名の語のまとまりは「題名での判別」とし、使う場面と、2つの欄の見出し、行とスペースの違いを
     示す"""
     open_and_wait(window, [files[0]])
-    texts = []
+    shown_texts = []
 
     def steps(ed):
         box = next(
             b for b in ed.findChildren(QtWidgets.QGroupBox) if "題名" in b.title()
         )
-        texts.append(box.title())
-        texts.extend(lab.text() for lab in box.findChildren(QtWidgets.QLabel))
+        shown_texts.append(box.title())
+        shown_texts.extend(lab.text() for lab in box.findChildren(QtWidgets.QLabel))
         return False
 
     drive_editor(monkeypatch, window, steps)
     formeditor.register_from_page(window.session, with_work(window), window)
-    wait(window, lambda: texts)
-    assert texts == [
+    wait(window, lambda: shown_texts)
+    assert shown_texts == [
         "題名での判別",
         "見本に類似した様式が2つ以上あるページで、どの様式かを題名から判別するのに使います。",
         "題名に次の語があれば、この様式と判別します",
@@ -1563,6 +1607,72 @@ def test_forms_screens_have_names_for_automation(new_launcher, reference, tmp_pa
             "editor_cancel",
         ):
             assert len(ed.findChildren(QtWidgets.QWidget, name)) == 1, name
+    finally:
+        ed.close()
+        ed.deleteLater()
+
+
+def test_forms_screens_tab_order_and_shortcuts(new_launcher, reference, tmp_path):
+    """様式の編集の画面と範囲を描く画面の、Tab キーで移る部品の順と、操作ごとのキー"""
+    lw = new_launcher()
+    win = open_forms_window(lw)
+    try:
+        assert tab_order(win) == [
+            "form_list",
+            "edit_form",
+            "replace_form",
+            "delete_form",
+            "register_form",
+            "forms_pages",
+            "forms_view",
+            "QWidget「」（forms_view の中）",
+            "cancel_page",
+            "use_page",
+        ]
+        assert shortcut_table(win) == {
+            "全体を表示": ["Ctrl+0"],
+            "拡大": ["Ctrl++", "Ctrl+="],
+            "縮小": ["Ctrl+-"],
+            "クリップボードの画像から新しい様式を登録する": ["Ctrl+V"],
+        }
+    finally:
+        win.close()
+    work, _ = reference("2027bun_01")
+    ed = formeditor.FormEditor(
+        lw.session,
+        operation=formsave.OP_REGISTER,
+        spec=None,
+        base=work,
+        base_is_work=True,
+        fields=[],
+        erase=[],
+        loaded=formstore.Loaded(tmp_path),
+    )
+    try:
+        assert tab_order(ed) == [
+            "draw_mask",
+            "draw_erase",
+            "editor_view",
+            "QWidget「」（editor_view の中）",
+            "SideScroll「」（form_editor の中）",
+            "form_name",
+            "title_words",
+            "read_title",
+            "title_excludes",
+            "use_lines",
+            "line_limit",
+            "editor_ranges",
+            "fit_lines",
+            "editor_save",
+            "editor_cancel",
+        ]
+        assert shortcut_table(ed) == {
+            "全体を表示": ["Ctrl+0"],
+            "拡大": ["Ctrl++", "Ctrl+="],
+            "縮小": ["Ctrl+-"],
+            "元に戻す": ["Ctrl+Z"],
+            "やり直す": ["Ctrl+Y", "Ctrl+Shift+Z"],
+        }
     finally:
         ed.close()
         ed.deleteLater()

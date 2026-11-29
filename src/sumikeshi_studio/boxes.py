@@ -9,15 +9,16 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .i18n import tr
+from .message import Msg
+from .texts import Common
 
-# 手で追加した範囲の名前（Box.kind）。値はそのままにし、画面に出すときは kind_text を通す
-KIND_MANUAL = "手で追加した範囲"
+# 手で追加した範囲の名前（Box.kind）。値は日本語の文のまま持ち、画面に出すときは kind_text を通す
+KIND_MANUAL = Common.KIND_MANUAL.ja
 
 
-def kind_text(kind: str) -> str:
-    """画面に出す範囲の名前（手で追加した範囲は画面の言語の文。様式で決めた欄の名前はそのまま）"""
-    return tr(KIND_MANUAL) if kind == KIND_MANUAL else kind
+def kind_text(kind: str) -> Msg | str:
+    """画面に出す範囲の名前（手で追加した範囲は文の定義。様式で決めた欄の名前はそのまま）"""
+    return Common.KIND_MANUAL if kind == KIND_MANUAL else kind
 
 
 class Source(StrEnum):

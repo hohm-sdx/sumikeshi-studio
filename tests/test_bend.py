@@ -4,6 +4,7 @@
 補正の結果は test_photos.py で確かめる"""
 
 import numpy as np
+from conftest import note_shown
 from scan import GRAY_DPI, page_image, written_page
 from userforms import bundled_forms
 
@@ -59,7 +60,7 @@ def test_field_moved_onto_same_size_neighbor_keeps_review(monkeypatch):
 
     monkeypatch.setattr(bend, "transforms", moved)
     res = pipeline.analyze(page(filled), formset=specs)
-    assert first.kind in res.unframed and res.note
+    assert first.kind in res.unframed and note_shown(res)
     digits = (filled < 128) & (blank >= 128)
     covered = np.zeros(digits.shape, bool)
     for b in res.boxes:

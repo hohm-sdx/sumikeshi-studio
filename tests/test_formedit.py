@@ -11,6 +11,7 @@ import dataclasses
 import cv2
 import numpy as np
 import pytest
+from conftest import note_shown, shown
 from field_coverage import assert_covered
 from PIL import Image
 from scan import (
@@ -28,7 +29,7 @@ from sumikeshi_studio import (
     formcheck,
     forms,
     formsave,
-    formstext,
+    formspresenter,
     formstore,
     imaging,
     pipeline,
@@ -173,6 +174,38 @@ def test_fill_ranges_keeps_only_frame_lines(scale):
     assert (out[ys:ye, right - 1 : right + 2].min(axis=1) < 128).all()
 
 
+def test_ink_and_lines_at_work_scale_uses_ink_block_and_line_min():
+    """白黒にして長い線を取り出す処理は、倍率 1.0（作業画像）なら、2値化で比べる周りの大きさを INK_BLOCK、線の長さの
+    下限を LINE_MIN のまま使う（まとめる前の written_ranges の計算と同じ）"""
+    gray = np.random.default_rng(0).integers(0, 256, (120, 200), dtype=np.uint8)
+    gray[40:43, 10:190] = 0  # 横の線
+    gray[10:110, 60:63] = 0  # 縦の線
+    w, h = 150.0, 12.0  # 高さが小さく、縦の長さの下限が LINE_MIN になる範囲
+    ink, lines_h, lines_v = formcheck._ink_and_lines(gray, 1.0, w, h)
+    want = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV,
+        formcheck.INK_BLOCK, formcheck.INK_OFFSET,
+    )  # fmt: skip
+    rect = cv2.MORPH_RECT
+    across = max(formcheck.LINE_MIN, int(formcheck.LINE_COVER * w))
+    down = max(formcheck.LINE_MIN, int(formcheck.LINE_COVER * h))
+    assert down == formcheck.LINE_MIN
+    assert np.array_equal(ink, want)
+    assert np.array_equal(
+        lines_h,
+        cv2.morphologyEx(
+            want, cv2.MORPH_OPEN, cv2.getStructuringElement(rect, (across, 1))
+        ),
+    )
+    assert np.array_equal(
+        lines_v,
+        cv2.morphologyEx(
+            want, cv2.MORPH_OPEN, cv2.getStructuringElement(rect, (1, down))
+        ),
+    )
+    assert lines_h.any() and lines_v.any()
+
+
 def test_fill_ranges_leaves_no_written_number():
     """架空の記入のある扶養控除等申告書を、配布用パッケージの範囲で塗ると、範囲（外側 FILL_MARGIN まで）の中に記入の
     画素が残らない。記入のない公開様式を同じく塗った画像の、線から1画素より離れた暗い画素を、残った記入とする"""
@@ -223,7 +256,11 @@ def test_registered_form_classifies_other_scans(juutaru_page, scan, tmp_path):
             0
         ]
         res = pipeline.analyze(page, formset=loaded.active)
-        assert (res.form, res.note, res.quarter_turns) == (NAME, "", (4 - turns) % 4)
+        assert (res.form, note_shown(res), res.quarter_turns) == (
+            NAME,
+            "",
+            (4 - turns) % 4,
+        )
         assert len(res.boxes) == 1  # 消す範囲は墨消ししない
         M, shape = scan_transform(img.shape, angle, turns)
         assert (
@@ -255,7 +292,7 @@ def test_check_reports_size_mismatch_without_saying_too_few_features(
     _, work = juutaru_page
     _, check = analysis.build_form(work, True, [FIELD], [])
     assert not check.aligned and check.inliers >= check.needed
-    text = formstext.not_aligned_text(check.inliers, check.needed)
+    text = shown(formspresenter.not_aligned_text(check.inliers, check.needed))
     assert text.startswith("この画像では、元の画像と位置合わせした大きさが合いません")
     assert "手がかりが足りません" not in text
 
@@ -358,8 +395,10 @@ def test_form_with_few_cues_is_warned_at_saving():
     位置合わせが成り立つ下限以上・1,500点未満で、手がかりが少ないことの警告が出る。文字のある様式（架空の控除証明書
     と、そこから説明の文や題名を消したもの）と、公開様式から登録する様式は1,500点以上で、警告は出ない"""
     _, check = analysis.build_form(simple_form(), True, [SIMPLE_FIELD], [])
-    assert check.aligned and align.MIN_INLIERS <= check.inliers < formstext.FEW_POINTS
-    assert len(formstext.save_warnings((), check.inliers)) == 1
+    assert (
+        check.aligned and align.MIN_INLIERS <= check.inliers < formspresenter.FEW_POINTS
+    )
+    assert len(shown(formspresenter.save_warnings((), check.inliers))) == 1
     cert = data_image("架空_控除証明書_生命保険_200dpi_グレー.png")
     no_notes = cert.copy()
     no_notes[240:600] = 255  # 説明の文3行と「契約者」の行を消す
@@ -368,8 +407,8 @@ def test_form_with_few_cues_is_warned_at_saving():
     works = [cert, no_notes, table_only, page_image("2026bun_08")]
     for work, rect in zip(works, [SIMPLE_FIELD] * 3 + [FIELD], strict=True):
         _, check = analysis.build_form(work, True, [rect], [])
-        assert check.inliers >= formstext.FEW_POINTS
-        assert formstext.save_warnings((), check.inliers) == []
+        assert check.inliers >= formspresenter.FEW_POINTS
+        assert shown(formspresenter.save_warnings((), check.inliers)) == []
 
 
 def test_ranges_move_to_replacing_page(analyzed):

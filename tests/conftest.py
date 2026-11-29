@@ -11,8 +11,10 @@ import copy
 import dataclasses
 import hashlib
 import inspect
+import multiprocessing
 import os
 import pickle
+import shutil
 import sys
 import tempfile
 import threading
@@ -90,14 +92,28 @@ def no_network_attempts():
         )
 
 
-# テストでは、作業ログと異常終了の記録を、利用者の場所に書かない。本物の解析のプロセスなど、テストが起動する
-# 子のプロセスも、この環境変数を引き継ぐ（確認画面のテストは、テストごとの場所に変える）
-os.environ["LOCALAPPDATA"] = tempfile.mkdtemp(prefix="sumikeshi-studio-test-")
+# テストでは、作業ログ・異常終了の記録・利用者ごとの設定を、利用者の場所で読み書きしない。本物の解析のプロセスなど、
+# テストが起動する子のプロセスも、この環境変数を引き継ぐ（確認画面のテストは、テストごとの場所に変える）。テストのファイルの
+# 関数を動かす multiprocessing の子のプロセスも、このファイルを読み込む。子のプロセスは、テストの終わりの処理
+# （pytest_unconfigure）を通らず、作ったフォルダが残るので、引き継いだ値のままにする
+_LOCAL_APP_DATA = None
+if multiprocessing.parent_process() is None:
+    _LOCAL_APP_DATA = tempfile.mkdtemp(prefix="sumikeshi-studio-test-")
+    os.environ["LOCALAPPDATA"] = _LOCAL_APP_DATA
+    os.environ["APPDATA"] = os.path.join(_LOCAL_APP_DATA, "roaming")
 # 一度に1つだけ起動するためのローカルサーバーの名前も、テストの中だけのものにする（使っているツールに知らせないため）
 os.environ["SUMIKESHI_STUDIO_INSTANCE_NAME"] = f"sumikeshi-studio-test-{os.getpid()}"
 # 画面の言語は日本語にする（テストは日本語の文を確かめる。この環境の言語や設定によらないように。子のプロセスも
 # 引き継ぐ）
 os.environ[i18n.LANGUAGE_ENV] = i18n.JA
+
+
+def pytest_unconfigure(config):
+    """テストが終わったら、作業ログなどを書かせた一時的なフォルダを消す（pytest-xdist のワーカーも、それぞれの
+    フォルダを消す）。消せないファイルが残っても、テストの結果は変えない"""
+    if _LOCAL_APP_DATA is not None:
+        shutil.rmtree(_LOCAL_APP_DATA, ignore_errors=True)
+
 
 _MAKE_SCAN = inspect.signature(make_scan)
 _ANALYZE = pipeline.analyze  # 確認画面のテストで置き換える前の解析
@@ -150,7 +166,11 @@ def _spec_key(form: str, spec: dict) -> tuple:
 
 
 def _without_folder(spec):
-    return dataclasses.replace(spec, folder="")
+    """様式の中身で見分けるための形：置いた様式のフォルダと、保存の情報（日時・保存した人・保存したバージョン）を除く。
+    保存の情報は、解析の結果を変えない（解析は、見本の画像を覚える鍵に保存の日時を使うだけ）"""
+    return dataclasses.replace(
+        spec, folder="", updated_at="", updated_by="", saved_with=""
+    )
 
 
 def _digest(path: Path) -> str:
@@ -163,12 +183,13 @@ def _digest(path: Path) -> str:
 
 
 def _analysis_key(page, quarter_turns, engine, formset) -> str:
-    """解析の結果を使い回す鍵：試験画像の中身・ページ・向き・OCR・画面の言語（解析の注記はその言語の文）と、様式の
-    組。様式は、置いた様式のフォルダを除いた中身と、見本の画像の中身で見分ける（画面のテストと回帰テストは、
-    テストやプロセスごとのフォルダに様式を置くため）。どのプロセスでも同じ値になる形で作る"""
+    """解析の結果を使い回す鍵：試験画像の中身・ページ・向き・OCR と、様式の組。様式は、置いた様式のフォルダと保存の
+    情報を除いた中身と、見本の画像の中身で見分ける（画面のテストと回帰テストは、テストやプロセスごとのフォルダに様式を
+    置き、保存の日時はそのときの時刻になるため）。どのプロセスでも同じ値になる形で作る。画面の言語は入れない（解析の
+    結果の注記は、文の型で持つ）"""
     h = hashlib.sha256()
     h.update(_digest(page.path).encode())
-    h.update(repr((page.index, quarter_turns, str(engine), i18n.language())).encode())
+    h.update(repr((page.index, quarter_turns, str(engine))).encode())
     for s in formset:
         h.update(repr(_without_folder(s)).encode())
         h.update(_digest(s.image_path()).encode())
@@ -302,6 +323,53 @@ def reference(tmp_path_factory):
     return get
 
 
+def note_shown(result) -> str:
+    """解析の結果（pipeline.PageResult・forms.Located）の注記を、画面に出す文（「⚠ 要確認」の後の文）にする。
+    テストは、注記の持ち方によらず、出る文で確かめる"""
+    from sumikeshi_studio import i18n, wording
+
+    text = wording.note_text(result.notes)
+    return i18n.render(text) if text is not None else ""  # 注記がなければ空の文字列
+
+
+def shown(value):
+    """届いた値（解析の結果のシグナルの失敗、表示の判断が返した文の型など）を、画面とコマンドラインに出す文にする。
+    テストは、値の型によらず、表示する直前と同じく文にして確かめる。失敗（review.Failure）はその文、文の型
+    （message.Msg・Join）は今の言語の文、並び・組・dataclass は中の値を文にし、None と空の文字列（出すものがない）は
+    空の文字列にする"""
+    import dataclasses
+
+    from sumikeshi_studio import i18n
+    from sumikeshi_studio.message import Join, Msg
+    from sumikeshi_studio.review import Failure
+
+    if value is None or (isinstance(value, str) and not value):
+        return ""
+    if isinstance(value, Failure):
+        return shown(value.text)
+    if isinstance(value, (Msg, Join)):
+        return i18n.render(value)
+    if isinstance(value, list):
+        return [shown(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(shown(v) for v in value)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        changes = {
+            f.name: shown(getattr(value, f.name))
+            for f in dataclasses.fields(value)
+            if f.init
+        }
+        return dataclasses.replace(value, **changes)
+    return value
+
+
+def set_failure(st, text: str) -> None:
+    """ページ st を、文 text の失敗で処理できないページにする（text が空なら、失敗を消す）"""
+    from sumikeshi_studio import review
+
+    st.failure = review.Failure(review.FailureKind.OTHER, text) if text else None
+
+
 class BreakingPool:
     """解析のプロセスの executor の代わり：依頼をスレッドで動かし、依頼の1つが BrokenProcessPool を出したら、本物の
     解析のプロセスが途中で終わったときと同じく、そのとき出していたほかの依頼もすべて BrokenProcessPool にする（executor
@@ -374,29 +442,28 @@ class BreakingPool:
 def gui_env(tmp_path, monkeypatch):
     """画面のテストの環境（作業ログ・設定・様式の既定の場所はテストごと。解析はスレッドで行う）。
     出したメッセージの文の一覧と、QApplication を返す"""
-    from gui import QSettings, QtWidgets
+    from gui import QtWidgets
 
     from sumikeshi_studio import (
+        backend,
         depthdialog,
-        formstext,
+        formspresenter,
         formswin,
         guigc,
-        reviewtext,
+        i18n,
+        texts,
         widgets,
-        workers,
     )
 
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
     # 様式の既定の場所に、導入で入れるのと同じ配布用パッケージの3様式を置く
     install_bundled(formstore.default_folder())
-    QSettings.setPath(
-        QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path / "ini")
-    )
     # 同じ試験画像の解析は、テスト全体で1回だけ行う。置き換えた解析を使うため、解析は解析のプロセスでは
     # なくスレッドで行う（解析のプロセスでの動きは、test_workers.py と、下の画面のプロセスのテストで確かめる）
     monkeypatch.setattr(pipeline, "analyze", cached_analyze)
-    monkeypatch.setenv(workers.ENV_PROCESSES, "1")
-    monkeypatch.setattr(workers, "new_executor", BreakingPool)
+    monkeypatch.setenv(backend.ENV_PROCESSES, "1")
+    monkeypatch.setattr(backend, "new_executor", BreakingPool)
     shown = []
     box = QtWidgets.QMessageBox
     for name in ("information", "warning", "critical"):
@@ -418,14 +485,17 @@ def gui_env(tmp_path, monkeypatch):
         formswin,
         "similar_choice",
         lambda parent, similar: (
-            shown.append(formstext.similar_text(similar)) or formswin.CONTINUE
+            shown.append(i18n.render(formspresenter.similar_text(similar)))
+            or formswin.CONTINUE
         ),
     )
     # 深さを選ぶダイアログは、問いの文を残し「直下だけ」で開く（選ぶ深さを変えるテストは、置き換え直す）
     monkeypatch.setattr(
         depthdialog,
         "choose_depth",
-        lambda parent, selection: shown.append(reviewtext.DEPTH_QUESTION) or (True, 0),
+        lambda parent, selection: (
+            shown.append(i18n.render(texts.Review.DEPTH_QUESTION)) or (True, 0)
+        ),
     )
     # 出力の結果のダイアログ（QDialog）も、文を残してすぐに閉じる
     monkeypatch.setattr(

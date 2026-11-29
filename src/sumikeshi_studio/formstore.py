@@ -8,7 +8,7 @@
 画面のプロセスが、ファイルを開くときに読み、使う様式の組を解析の依頼に入れる。画面のプロセスが
 起動してすぐに使うため、重いライブラリ（OpenCV など）は読み込まない。型の画像の大きさは、PNG の先頭の
 情報から読む。様式の保存・削除の操作と、その記録は formsave.py にある。画面に出す文
-（読めない理由など）は、作るときの画面の言語の文にする（i18n.tr）。
+（読めない理由など）は、文の型（texts.py の定義と値）で持つ。
 """
 
 import json
@@ -19,11 +19,12 @@ import unicodedata
 import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
 
-from . import datadir, i18n  # どちらも標準ライブラリだけを読み込む
-from .i18n import tr
+from . import datadir, texts  # どちらも標準ライブラリだけを読み込む
+from .message import Join, Msg, TextError
+from .texts import Common, Forms, Review
 
 # 様式の .json のフォーマットの番号（このツールが扱えるもの）。番号を上げる決まり：
 # 項目を足すとき・項目の意味を変えるときは上げる。足した項目を知らなくても墨消しの結果が変わらない変更なら、
@@ -38,7 +39,6 @@ from .i18n import tr
 FORMAT = 4
 # 保存する様式を墨消しに使うのに、ツールが扱えないといけないフォーマットの番号（.json の usable_from_format）
 USABLE_FROM_FORMAT = 1
-NEWER_FORM = "新しいバージョンのツールで保存された様式です。編集するには、ツールを新しいバージョンに更新してください。"
 # 罫線の一致度の下限（FormSpec.line_match_min）の、新しく登録する様式の値と、国税庁の公開様式から作った様式の値。
 # 下限は様式ごとに違う：下の端は、表の作りが似た別の帳票がどこまで一致するか、上の端は、同じ帳票の
 # バリエーションがどこまで下がるかで決まる。扶養控除等申告書は、公的年金等の受給者の扶養親族等申告書が0.62まで一致する。
@@ -70,8 +70,9 @@ MAX_SPEC_BYTES = 1024**2
 MAX_LINES = 5000
 MAX_LINE_WIDTH = 32
 SIZE_TOLERANCE = 2  # 型の画像の大きさと、様式の情報（size）の半分との差として許す画素
-# どの様式とも位置合わせできなかったページの様式の名前。様式の名前には使えない
-UNKNOWN = "様式不明"
+# どの様式とも位置合わせできなかったページの様式の名前（値は日本語の文のまま持ち、画面に出すときは display_name を
+# 通す）。様式の名前には使えない
+UNKNOWN = Common.UNKNOWN_FORM.ja
 RESERVED_NAMES = (UNKNOWN,)
 # 様式のフォルダの中で、様式の情報として読むファイルの名前（ほかの .json は読まない）。u- は画面から登録した様式、
 # nta- は国税庁の公開様式から作った様式（nta-<種類>-r<令和の年>）。年分のない nta- を読まないのは、版の付いた
@@ -82,16 +83,16 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # 題名と題名の語を比べる前に除く文字（空白とかっこ）
 TITLE_DROP = re.compile(r"[\s()（）「」]")
 
-# 様式のフォルダを決めたもの（画面に出す文は formstext.ORIGIN_TEXTS）
+# 様式のフォルダを決めたもの（画面に出す文は formspresenter.ORIGIN_TEXTS）
 ORIGIN_USER = "user"
 ORIGIN_DEFAULT = "default"
 # 既定の場所：%LOCALAPPDATA%\SumikeshiStudio\forms（新しいバージョンに更新しても残る）
 DEFAULT_FOLDER = "forms"
 
 
-def display_name(name: str) -> str:
-    """画面に出す、判別した様式の名前（様式不明は画面の言語の文。様式の名前はそのまま）"""
-    return tr(UNKNOWN) if name == UNKNOWN else name
+def display_name(name: str) -> Msg | str:
+    """画面に出す、判別した様式の名前（様式不明は文の定義。様式の名前はそのまま）"""
+    return Common.UNKNOWN_FORM if name == UNKNOWN else name
 
 
 def title_key(text: str) -> str:
@@ -99,8 +100,8 @@ def title_key(text: str) -> str:
     return TITLE_DROP.sub("", unicodedata.normalize("NFKC", text))
 
 
-class FormError(Exception):
-    """様式の型の画像を読めない（解析の途中で、様式のフォルダにつながらなくなったときなど）"""
+class FormError(TextError):
+    """様式の型の画像を読めない（解析の途中で、様式のフォルダにつながらなくなったときなど。利用者に示す文を持つ）"""
 
 
 class Line(NamedTuple):
@@ -180,15 +181,12 @@ class FormSpec:
         """作業ログの「Forms used」に書く名前（様式の名前は日本語のまま。後ろに付ける「(revision N)」は英語）"""
         return f"{self.name} (revision {self.revision})"
 
-    def detail_label(self) -> str:
+    def detail_label(self) -> Msg:
         """画面下の「帳票：」に出す名前。版と、保存の記録があれば保存した日・保存した人も出す（配布用パッケージのファイルを
         そのままコピーした様式には、保存の記録がない）"""
         if not (self.updated_at or self.updated_by):
-            return tr(
-                "{name}（第{revision}版）", name=self.name, revision=self.revision
-            )
-        return tr(
-            "{name}（第{revision}版、{date} {user}）",
+            return Review.FORM_DETAIL(name=self.name, revision=self.revision)
+        return Review.FORM_DETAIL_SAVED(
             name=self.name,
             revision=self.revision,
             date=self.updated_at[:10],
@@ -202,7 +200,7 @@ class Problem:
 
     file: str  # ファイル名
     name: str  # 様式の名前（.json を読めなければ空）
-    reason: str
+    reason: Msg | Join  # 読めない理由
     # 新しいバージョンのツールで保存された様式（このツールでは削除もしない）
     newer: bool = False
 
@@ -210,12 +208,9 @@ class Problem:
     def form_id(self) -> str:
         return Path(self.file).stem
 
-    def text(self) -> str:
-        return tr(
-            "{name}（{file}）：{reason}",
-            name=self.name or self.file,
-            file=self.file,
-            reason=self.reason,
+    def text(self) -> Msg:
+        return Forms.BLOCKED_PROBLEM(
+            name=self.name or self.file, file=self.file, reason=self.reason
         )
 
 
@@ -236,7 +231,8 @@ class Loaded:
     # 読めた様式（この端末で使わない様式も含む）。判別に使う順
     forms: list[FormSpec] = field(default_factory=list)
     problems: list[Problem] = field(default_factory=list)
-    error: str = ""  # 様式のフォルダ、または配布用パッケージの設定ファイルを読めない
+    # 様式のフォルダ、または配布用パッケージの設定ファイルを読めない理由（読めれば None。例外の文の文字列のことがある）
+    error: Msg | str | None = None
     # この端末で使わない様式の識別子（利用者ごとの設定）
     off: frozenset[str] = frozenset()
 
@@ -252,8 +248,8 @@ class Loaded:
             p.name or p.file for p in self.problems if p.form_id in self.off
         ]
 
-    def blocking_text(self) -> str:
-        """ファイルを開かない理由。開けるなら空
+    def blocking_text(self) -> Msg | Join | str | None:
+        """ファイルを開かない理由。開けるなら None
 
         様式のフォルダが決まっているのに、使う様式をすべて読めないときは開かない。足りない様式で解析すると、
         その様式のページが墨消しされないまま進むため。この端末で使わない様式は、読めなくても開くのを止めない。
@@ -262,30 +258,10 @@ class Loaded:
             return self.error
         bad = [p for p in self.problems if p.form_id not in self.off]
         if not bad:
-            return ""
-        return "\n".join(
-            [
-                tr("次の様式を読めないため、ファイルを開けません。"),
-                *(i18n.bullet(p.text()) for p in bad),
-                tr("様式のフォルダ：{folder}", folder=self.folder),
-                tr(
-                    "起動の画面で「様式を編集」を押し、その様式を削除してください"
-                    "（様式のファイルの誤りを修正してもかまいません）。起動の画面で、その様式の"
-                    "「使う」のチェックを外しても、ファイルを開けます。"
-                ),
-            ]
-        )
-
-    def summary_text(self) -> str:
-        """画面下に出す、様式の数（例：様式：使う4・この端末で使わない5）
-
-        この端末で使わない様式は、名前を並べず数だけを出す。どの様式を使わないかは起動の画面の一覧で見る
-        （使わない様式が多いと、名前を並べた文が長くなるため）。
-        """
-        text = tr("様式：使う{count}", count=len(self.active))
-        if off := len(self.off_names()):
-            text += tr("・この PC で使わない{count}", count=off)
-        return text
+            return None
+        lines = texts.bullets(p.text() for p in bad)
+        folder = Forms.BLOCKED_FOLDER(folder=self.folder)
+        return Join("\n", (Forms.BLOCKED_HEAD, lines, folder, Forms.BLOCKED_HINT))
 
 
 # ---------------------------------------------------------------- 様式のフォルダの決め方
@@ -352,13 +328,7 @@ def load(choice: FolderChoice, off: Iterable[str] = ()) -> Loaded:
     try:
         names = sorted(p.name for p in folder.iterdir() if SPEC_FILE.fullmatch(p.name))
     except OSError:
-        loaded.error = tr(
-            "様式のフォルダを読めないため、ファイルを開けません。\n"
-            "{folder}\n"
-            "共有フォルダにつながっているか確かめてください。"
-            "様式のフォルダは、起動の画面の「変更」で選び直せます。",
-            folder=folder,
-        )
+        loaded.error = Forms.FOLDER_UNREADABLE(folder=folder)
         return loaded
     specs: list[FormSpec] = []
     for name in names:
@@ -367,12 +337,12 @@ def load(choice: FolderChoice, off: Iterable[str] = ()) -> Loaded:
         except Exception as e:  # noqa: BLE001  1つの様式の失敗で、ほかの様式の読み込みを止めない
             # 入れ子の深い .json（RecursionError）や長い整数（ValueError）も、読めない様式にする
             if isinstance(e, SpecError):
-                problem = Problem(name, e.name, str(e), e.newer)
+                problem = Problem(name, e.name, e.text, e.newer)
             else:
                 problem = Problem(
                     name,
                     "",
-                    tr("ファイルを読めません（{error}）", error=type(e).__name__),
+                    Forms.SPEC_UNREADABLE(error=type(e).__name__),
                 )
             loaded.problems.append(problem)
             continue
@@ -386,13 +356,23 @@ def spec_key(spec: FormSpec) -> tuple:
     return (spec.folder, spec.id, spec.revision, spec.updated_at, spec.updated_by)
 
 
-class SpecError(Exception):
-    """様式のファイルを読めない。name は、.json から読めた範囲の値"""
+class SpecError(TextError):
+    """様式のファイルを読めない（理由の文を持つ）。name は、.json から読めた範囲の値
 
-    def __init__(self, reason: str, name: str = "", newer: bool = False):
-        super().__init__(reason)
-        self.name = name
-        self.newer = newer  # 新しいバージョンのツールで保存された様式
+    name と newer も args に入れる（pickle で作り直すときに、args で作り直すため）。
+    """
+
+    def __init__(self, reason: Msg | Join, name: str = "", newer: bool = False):
+        super().__init__(reason, name, newer)
+
+    @property
+    def name(self) -> str:
+        return self.args[1]
+
+    @property
+    def newer(self) -> bool:
+        """新しいバージョンのツールで保存された様式"""
+        return self.args[2]
 
 
 def read_spec(path: Path) -> FormSpec:
@@ -400,82 +380,29 @@ def read_spec(path: Path) -> FormSpec:
 
     型の画像があり、PNG で、大きさが上限以下で、様式の情報と合うことも確かめる。
     """
-    try:
-        if path.stat().st_size > MAX_SPEC_BYTES:
-            raise SpecError(
-                tr(
-                    "ファイルが大きすぎます（上限は{limit}MB）",
-                    limit=MAX_SPEC_BYTES // 1024**2,
-                )
-            )
-        data = json.loads(path.read_text("utf-8-sig"))
-    except OSError as e:
-        raise SpecError(
-            tr("ファイルを読めません（{error}）", error=type(e).__name__)
-        ) from e
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
-        raise SpecError(tr("ファイルの中身が様式の形になっていません")) from e
-    if not isinstance(data, dict):
-        raise SpecError(tr("ファイルの中身が様式の形になっていません"))
+    data = _read_json(path)
     name = data.get("name") if isinstance(data.get("name"), str) else ""
 
-    def fail(reason: str, **values):
-        raise SpecError(tr(reason, **values), name)
+    def fail(reason: Msg):
+        raise SpecError(reason, name)
 
-    # フォーマットの番号。このツールが扱える番号（FORMAT）より大きくても、墨消しに使うのに
-    # 要る番号（usable_from_format。なければ format と同じ）が扱える番号以下なら、墨消しに使う（知らない
-    # 項目は無視する）が、編集はできない。どちらも大きければ、読めない様式とする
-    fmt = data.get("format")
-    usable = data.get("usable_from_format", fmt)
-    if not all(
-        isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in (fmt, usable)
-    ):
-        fail("フォーマットの番号（format・usable_from_format）が正しくありません")
-    if fmt > FORMAT and usable > FORMAT:
-        raise SpecError(
-            tr(
-                "新しいバージョンのツールで保存された様式です（フォーマットの番号 {format}）。"
-                "ツールを新しいバージョンに更新してください。",
-                format=fmt,
-            ),
-            name,
-            newer=True,
-        )
-    if data.get("id") != path.stem:
-        fail("識別子（id）がファイル名と合いません")
-    if not name.strip():
-        fail("名前（name）がありません")
-    if has_control(name):
-        fail("名前（name）に使えない文字（制御文字）があります")
-    if name in RESERVED_NAMES:
-        fail("「{name}」は様式の名前に使えません", name=name)
-    revision = data.get("revision")
-    if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
-        fail("版（revision）が正しくありません")
+    # 誤りが2つ以上あるときに示す理由は、確かめる順で決まるので、順を変えない
+    fmt = _format(data, name, fail)
+    _check_id_and_name(data, path.stem, name, fail)
+    revision = _revision(data.get("revision"), fail)
     image = data.get("image")
-    if (
-        not isinstance(image, str)
-        or Path(image).name != image
-        or image in ("", ".", "..")
-    ):
-        fail("見本の画像のファイル名（image）が正しくありません")
-    size = data.get("size")
-    if not (
-        isinstance(size, list)
-        and len(size) == 2
-        and all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in size)
-    ):
-        fail("作業画像の大きさ（size）が正しくありません")
+    if not image_name_ok(image):
+        fail(Forms.SPEC_IMAGE_NAME)
+    size = _size(data.get("size"), fail)
     fields = _fields(data.get("fields"), "fields", fail, size)
     erase = _fields(data.get("erase", []), "erase", fail, size)
     words = _words(data.get("title_words", []), "title_words", fail)
     excludes = _words(data.get("title_excludes", []), "title_excludes", fail)
-    texts = [data.get(k, "") for k in ("updated_at", "updated_by")]
-    if not all(isinstance(t, str) for t in texts):
-        fail("保存の記録（updated_at・updated_by）が正しくありません")
+    updated_at, updated_by = _saved_record(data, fail)
     lines = _lines(data.get("lines"), fail, size)
     use, least = _line_match(data.get("line_match"), path.stem, fail)
     _check_image(path.parent / image, size, fail)
+    saved_with = data.get("saved_with", "")
     return FormSpec(
         id=path.stem,
         name=name,
@@ -486,17 +413,90 @@ def read_spec(path: Path) -> FormSpec:
         title_words=words,
         title_excludes=excludes,
         revision=revision,
-        updated_at=texts[0],
-        updated_by=texts[1],
+        updated_at=updated_at,
+        updated_by=updated_by,
         format=fmt,
-        saved_with=data.get("saved_with", "")
-        if isinstance(data.get("saved_with"), str)
-        else "",
+        saved_with=saved_with if isinstance(saved_with, str) else "",
         folder=str(path.parent),
         lines=lines,
         line_match_use=use,
         line_match_min=least,
     )
+
+
+def _read_json(path: Path) -> dict:
+    """様式の .json の中身（辞書）。大きすぎるファイルは、中身を読まない"""
+    try:
+        if path.stat().st_size > MAX_SPEC_BYTES:
+            raise SpecError(Forms.SPEC_TOO_LARGE(limit=MAX_SPEC_BYTES // 1024**2))
+        data = json.loads(path.read_text("utf-8-sig"))
+    except OSError as e:
+        raise SpecError(Forms.SPEC_UNREADABLE(error=type(e).__name__)) from e
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise SpecError(Forms.SPEC_NOT_FORM) from e
+    if not isinstance(data, dict):
+        raise SpecError(Forms.SPEC_NOT_FORM)
+    return data
+
+
+def _format(data: dict, name: str, fail) -> int:
+    """フォーマットの番号（format）
+
+    このツールが扱える番号（FORMAT）より大きくても、墨消しに使うのに要る番号（usable_from_format。なければ
+    format と同じ）が扱える番号以下なら、墨消しに使う（知らない項目は無視する）が、編集はできない。どちらも
+    大きければ、読めない様式とする。
+    """
+    fmt = data.get("format")
+    usable = data.get("usable_from_format", fmt)
+    if not all(
+        isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in (fmt, usable)
+    ):
+        fail(Forms.SPEC_FORMAT)
+    if fmt > FORMAT and usable > FORMAT:
+        raise SpecError(
+            Forms.SPEC_NEWER(format=fmt),
+            name,
+            newer=True,
+        )
+    return fmt
+
+
+def _check_id_and_name(data: dict, form_id: str, name: str, fail) -> None:
+    """識別子（id）がファイル名（form_id）と合い、名前（name）が様式の名前に使えること"""
+    if data.get("id") != form_id:
+        fail(Forms.SPEC_ID)
+    if not name.strip():
+        fail(Forms.SPEC_NO_NAME)
+    if has_control(name):
+        fail(Forms.SPEC_NAME_CONTROL)
+    if name in RESERVED_NAMES:
+        fail(Forms.SPEC_NAME_RESERVED(name=name))
+
+
+def _revision(value, fail) -> int:
+    """版（revision）。0以上の整数"""
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        fail(Forms.SPEC_REVISION)
+    return value
+
+
+def _size(value, fail) -> list[int]:
+    """作業画像の大きさ（size）。正の整数の幅と高さ"""
+    if not (
+        isinstance(value, list)
+        and len(value) == 2
+        and all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in value)
+    ):
+        fail(Forms.SPEC_SIZE)
+    return value
+
+
+def _saved_record(data: dict, fail) -> tuple[str, str]:
+    """保存の記録（updated_at・updated_by）。なければ空の文字列"""
+    values = [data.get(k, "") for k in ("updated_at", "updated_by")]
+    if not all(isinstance(t, str) for t in values):
+        fail(Forms.SPEC_SAVED)
+    return values[0], values[1]
 
 
 def has_control(text: str) -> bool:
@@ -509,7 +509,7 @@ def _fields(value, key: str, fail, size: list[int]) -> tuple[Field, ...]:
     作業画像の幅・高さ）の中にあること（はみ出しは SIZE_TOLERANCE まで。範囲を描く画面は範囲を画像の中に
     収めるが、保存のときの丸めで1画素はみ出すことがある）"""
     if not isinstance(value, list):
-        fail("範囲（{key}）が正しくありません", key=key)
+        fail(Forms.SPEC_FIELDS(key=key))
     out = []
     width, height = size
     tol = SIZE_TOLERANCE
@@ -529,10 +529,10 @@ def _fields(value, key: str, fail, size: list[int]) -> tuple[Field, ...]:
             and rect[2] > 0
             and rect[3] > 0
         ):
-            fail("範囲（{key}）が正しくありません", key=key)
+            fail(Forms.SPEC_FIELDS(key=key))
         x, y, w, h = rect
         if x < -tol or y < -tol or x + w > width + tol or y + h > height + tol:
-            fail("範囲（{key}）が用紙の外にあります（{name}）", key=key, name=f["name"])
+            fail(Forms.SPEC_FIELD_OUTSIDE(key=key, name=f["name"]))
         out.append(Field(f["name"], *rect, _frame(f.get("frame"), fail, key)))
     return tuple(out)
 
@@ -556,7 +556,7 @@ def _line_match(value, form_id: str, fail) -> tuple[bool, float]:
         and not isinstance(least, bool)
         and 0 < least <= 1
     ):
-        fail("罫線の一致度の下限（line_match）が正しくありません")
+        fail(Forms.SPEC_LINE_MATCH)
     return use, float(least)
 
 
@@ -566,14 +566,14 @@ def _lines(value, fail, size: list[int]) -> tuple | None:
     if value is None:
         return None
     if not (isinstance(value, dict) and set(value) >= {"h", "v"}):
-        fail("見本の罫線（lines）が正しくありません")
+        fail(Forms.SPEC_LINES)
     width, height = size
     tol = SIZE_TOLERANCE
     out = []
     for key, along, across in (("h", width, height), ("v", height, width)):
         items = value[key]
         if not isinstance(items, list) or len(items) > MAX_LINES:
-            fail("見本の罫線（lines）が正しくありません")
+            fail(Forms.SPEC_LINES)
         lines = []
         for item in items:
             if not (
@@ -587,14 +587,14 @@ def _lines(value, fail, size: list[int]) -> tuple | None:
                 )
                 and all(float(v).is_integer() for v in item[1:])
             ):
-                fail("見本の罫線（lines）が正しくありません")
+                fail(Forms.SPEC_LINES)
             pos, a, b, t = item[0], int(item[1]), int(item[2]), int(item[3])
             if not (
                 -tol <= pos <= across + tol
                 and -tol <= a < b <= along + tol
                 and 1 <= t <= MAX_LINE_WIDTH
             ):
-                fail("見本の罫線（lines）が用紙の外にあるか、正しくありません")
+                fail(Forms.SPEC_LINES_OUTSIDE)
             lines.append(Line(float(pos), a, b, t))
         out.append(tuple(lines))
     return tuple(out)
@@ -605,7 +605,7 @@ def _frame(value, fail, key: str) -> tuple[str, ...] | None:
     if value is None:
         return None
     if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-        fail("範囲（{key}）の枠の線（frame）が正しくありません", key=key)
+        fail(Forms.SPEC_FRAME(key=key))
     return tuple(p for p in FRAME_PAIRS if p in value)
 
 
@@ -620,7 +620,7 @@ def frame_pairs(field: Field) -> tuple[str, ...]:
 
 def _words(value, key: str, fail) -> tuple[str, ...]:
     if not (isinstance(value, list) and all(isinstance(w, str) for w in value)):
-        fail("題名の語（{key}）が正しくありません", key=key)
+        fail(Forms.SPEC_WORDS(key=key))
     return tuple(value)
 
 
@@ -630,11 +630,11 @@ _checked_images: dict[tuple[str, int, int], tuple[int, int]] = {}
 PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}  # 色の種類 → 1画素の値の数
 
 
-class PngError(ValueError):
-    """PNG として読めない（理由を持つ）"""
+class PngError(TextError, ValueError):
+    """PNG として読めない（理由の文を持つ）"""
 
 
-def check_png(data: bytes) -> tuple[int, int]:
+def check_png(data: bytes) -> tuple[int, int]:  # noqa: C901  PNG の検査の項目が7つある
     """PNG を最後まで確かめ、幅・高さを返す。読めなければ PngError
 
     先頭のシグネチャ、最初のかたまり（チャンク）が IHDR、各かたまりの CRC、IEND まであること、画像のデータ（IDAT）の圧縮が
@@ -644,12 +644,10 @@ def check_png(data: bytes) -> tuple[int, int]:
     """
     # シグネチャ（8バイト）と IHDR のかたまり（長さ・名前・中身13バイト・CRC で25バイト）がそろっていなければ、PNG でない
     if len(data) < 8 + 25 or data[:8] != PNG_SIGNATURE or data[12:16] != b"IHDR":
-        raise PngError(tr("PNG の画像ではありません"))
+        raise PngError(Forms.PNG_NOT_PNG)
     width, height, depth, color = struct.unpack(">IIBB", data[16:26])
     if max(width, height) > MAX_IMAGE_SIDE:
-        raise PngError(
-            tr("大きすぎます（縦横の上限は{limit}画素）", limit=MAX_IMAGE_SIDE)
-        )
+        raise PngError(Forms.PNG_TOO_LARGE(limit=MAX_IMAGE_SIDE))
     interlace = data[28]
     # IHDR から決まる、展開した画像のデータの大きさ（各行はフィルタの種類の1バイトと画素）。超えたら最後まで展開せずに
     # 止める。インターレースの画像は、7回に分けた行（合わせて高さの2倍まで）ごとに、フィルタと端数の2バイトが増える。
@@ -666,26 +664,39 @@ def check_png(data: bytes) -> tuple[int, int]:
                 break
             (crc,) = struct.unpack(">I", data[pos + 8 + length : pos + 12 + length])
             if zlib.crc32(kind + body) != crc:
-                raise PngError(tr("壊れています（CRC が合いません）"))
+                raise PngError(Forms.PNG_CRC)
             if kind == b"IDAT":
                 while body:
                     total += len(inflate.decompress(body, 1 << 20))
                     if total > limit:
-                        raise PngError(
-                            tr("壊れています（画像のデータの大きさが合いません）")
-                        )
+                        raise PngError(Forms.PNG_DATA_SIZE)
                     body = inflate.unconsumed_tail
             elif kind == b"IEND":
                 ended = True
                 break
             pos += 12 + length
     except zlib.error as e:
-        raise PngError(tr("壊れています（画像のデータを展開できません）")) from e
+        raise PngError(Forms.PNG_DECOMPRESS) from e
     if not ended or not inflate.eof:
-        raise PngError(tr("途中で切れているか、壊れています"))
+        raise PngError(Forms.PNG_TRUNCATED)
     if not interlace and color in PNG_CHANNELS and total != expected:
-        raise PngError(tr("壊れています（画像のデータの大きさが合いません）"))
+        raise PngError(Forms.PNG_DATA_SIZE)
     return width, height
+
+
+def image_name_ok(image) -> bool:
+    """見本の画像のファイル名 image を受け付けるか：フォルダを含まないファイル名で、拡張子が .png（大文字と小文字は
+    区別しない）
+
+    フォルダを含むかは、Windows の書き方（\\ と / の区切り、ドライブ）で見る（Windows でない環境でも、Windows と同じ結果に
+    するため）。拡張子を求めるのは、拡張子のない Windows の特別な名前（CON など）を開くと、画像を読む所で入力を待って
+    止まるおそれがあるため。空の名前・「.」・「..」・名前のない「.png」は、拡張子がないとみなして受け付けない。
+    「:」を含む名前も受け付けない（Windows では、「:」の後ろはファイルの名前でなく、代替データストリームの名前になり、
+    「CON:.png」は装置の CON を指す）"""
+    if not isinstance(image, str) or ":" in image:
+        return False
+    path = PureWindowsPath(image)
+    return path.name == image and path.suffix.lower() == ".png"
 
 
 def _check_image(path: Path, size: list[int], fail) -> None:
@@ -693,24 +704,21 @@ def _check_image(path: Path, size: list[int], fail) -> None:
     try:
         st = path.stat()
     except OSError:
-        fail("見本の画像（{file}）を読めません", file=path.name)
+        fail(Forms.SPEC_IMAGE_UNREADABLE(file=path.name))
     if st.st_size > MAX_IMAGE_BYTES:
-        fail(
-            "見本の画像が大きすぎます（ファイルの上限は{limit}MB）",
-            limit=MAX_IMAGE_BYTES // 1024**2,
-        )
+        fail(Forms.SPEC_IMAGE_TOO_LARGE(limit=MAX_IMAGE_BYTES // 1024**2))
     key = (str(path), st.st_size, st.st_mtime_ns)
     wh = _checked_images.get(key)
     if wh is None:
         try:
             data = path.read_bytes()
         except OSError:
-            fail("見本の画像（{file}）を読めません", file=path.name)
+            fail(Forms.SPEC_IMAGE_UNREADABLE(file=path.name))
         try:
             wh = check_png(data)
         except PngError as e:
             # PngError の文は「〜です」の述語（英語では is ...）なので、見本の画像の名前の後につなぐ
-            fail("見本の画像（{file}）が{problem}", file=path.name, problem=e)
+            fail(Forms.SPEC_IMAGE_PROBLEM(file=path.name, problem=e.text))
         _checked_images[key] = wh
     if any(abs(v - s * TEMPLATE_SCALE) > SIZE_TOLERANCE for v, s in zip(wh, size)):
-        fail("見本の画像の大きさが、様式の情報（size）と合いません")
+        fail(Forms.SPEC_IMAGE_SIZE)

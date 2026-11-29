@@ -4,10 +4,13 @@
 
 Windows PowerShell 5.1 と Windows の部品はこの環境で動かせないので（pwsh で構文の解析と関数の一部は動かせる）、スクリプトの
 文を読んで、決めた動き（止める条件、出す文、アプリの一覧の鍵と値、ショートカットの場所、Python の起動のしかた）を確かめる。
-動きそのもの（移動・コピー・UAC・レジストリ・ショートカット）は、Windows の PC で、試験用のパッケージで確かめる。
+本体の ZIP の確かめ・展開・入れ替えは、pwsh で関数を動かして確かめる。動きそのもの（Windows PowerShell 5.1 の展開・UAC・
+レジストリ・ショートカット）は、Windows の PC で、試験用のパッケージで確かめる。
 """
 
+import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -17,6 +20,7 @@ from powershell import (
     code_only,
     parse_errors,
     ps7_syntax,
+    pwsh_env,
     run_json,
     shadowed,
 )
@@ -168,20 +172,19 @@ def test_ps7_syntax_finds_operators_outside_strings_and_comments():
     assert [f.split("：")[0] for f in found] == [f"{n}行" for n in range(1, 8)]
 
 
-def test_install_bat_leaves_extracted_folder_before_powershell():
-    """入口の .bat は、今いるフォルダを一時的なフォルダにし、(goto) でバッチ ファイルを抜けてから、同じ行で PowerShell を
-    起動する（展開したフォルダを移した後に、cmd.exe がバッチ ファイルの続きを読まないように。読みにいくと「The system
-    cannot find the path specified.」が出て、終了の番号が 1 になる）。PowerShell を行の最後のコマンドにして、その終了の
-    番号をそのまま返す。-Source は末尾の \\ の後に . を付ける。受け取った引数（%*）は、そのまま install.ps1 に渡す。
-    install.ps1 は scripts\\ にある。改行は CRLF。PowerShell は名前だけで起動しない（FIND_POWERSHELL）。使う PowerShell の
-    パスは、その行を読むとき（(goto) より前）に展開されるので、バッチ ファイルを抜けた後も使える"""
-    expected = (
-        '(goto) 2>nul & cd /d "%TEMP%" & "%SUMIKESHI_POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -File '
+def test_install_bat_runs_install_ps1_and_returns_its_code():
+    """入口の install.bat は、install.ps1 を動かし、その終了の番号を返す（install.ps1 は展開したフォルダを移さず、変えず、
+    消さないので、今いるフォルダを変える必要も、(goto) でバッチ ファイルを抜ける必要もない）。-Source は末尾の \\ の後に . を
+    付ける。受け取った引数（%*）は、そのまま install.ps1 に渡す。install.ps1 は scripts\\ にある。改行は CRLF。PowerShell は
+    名前だけで起動しない（FIND_POWERSHELL）"""
+    run = (
+        '"%SUMIKESHI_POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -File '
         '"%~dp0scripts\\install.ps1" -Source "%~dp0." %*'
     )
     assert bat_commands(WINDOWS / "install.bat") == [
         *FIND_POWERSHELL,
-        expected,
+        run,
+        "exit /b %errorlevel%",
         *POWERSHELL_MISSING,
     ]
 
@@ -226,8 +229,8 @@ def test_entrance_bat_files_are_install_and_uninstall():
 
 def test_install_shows_previous_folder_only_when_it_remains():
     """前のデスクトップのショートカットが導入先と違う場所を指していれば、その場所（前の形で使っていたフォルダ）を示す。
-    そのフォルダがないとき（前の形のフォルダに新しい ZIP を展開し直して実行し、そのフォルダを導入先に移したとき）は
-    示さない"""
+    そのフォルダがないときと、そのフォルダが今の展開したフォルダのとき（前の形のフォルダに新しい ZIP を展開し直して実行した
+    とき。展開したフォルダは削除してかまわないと、その前の文で示す）は示さない"""
     text = script()
     per_user = body(text, "Install-PerUser")
     assert (
@@ -238,9 +241,13 @@ def test_install_shows_previous_folder_only_when_it_remains():
         s for s in per_user.splitlines() if "前のデスクトップのショートカットは" in s
     ]
     assert line.lstrip().startswith(
-        "if ($Previous -and (Test-Path -LiteralPath $Previous)) { Write-Host ("
+        "if ($Previous -and (Test-Path -LiteralPath $Previous) -and -not (Test-SamePath $Previous $Source)) { Write-Host ("
     )
-    assert per_user.index("Remove-Item -LiteralPath $Source") < per_user.index(line)
+    installed = next(
+        s for s in per_user.splitlines() if "インストールしました（{0}）" in s
+    )
+    assert "展開したフォルダ（{2}）は、削除してかまいません。" in installed
+    assert per_user.index(installed) < per_user.index(line)
     shortcuts = body(text, "New-Shortcuts")
     assert (
         "if ($Target -and -not (Test-Under $Target $Dir)) { $Previous = Split-Path (Split-Path $Target) }"
@@ -286,7 +293,7 @@ def test_install_stops_on_mixed_or_elevated_just_for_me():
         'if ((Test-Path "HKLM:\\$UninstallKey") -or (Test-Path -LiteralPath $AllUsersDir))'
         in just_me
     )
-    rest = main[main.index("Install-PerUser $Version") :]
+    rest = main[main.index("Install-PerUser $App") :]
     mixed = 'if ((Test-Path "HKCU:\\$UninstallKey") -or (Test-Path -LiteralPath $PerUserDir))'
     assert (
         rest.index(mixed) < rest.index("Install-AllUsers") < rest.index("-Verb RunAs")
@@ -308,75 +315,52 @@ def test_install_stops_on_installed_or_network_source():
         '$Path.StartsWith("\\\\")' in network and "[IO.DriveType]::Network" in network
     )
     main = body(text, "Invoke-Main")
-    assert main.index("if (Get-InstalledFolder $Source)") < main.index("$Python = ")
-    rest = main[main.index("Install-PerUser $Version") :]
+    assert main.index("if (Get-InstalledFolder $Source)") < main.index(
+        "$App = Read-AppPackage"
+    )
+    rest = main[main.index("Install-PerUser $App") :]
     assert rest.index("if (Test-NetworkPath $Source)") < rest.index("-Verb RunAs")
     after = rest[rest.index("-Verb RunAs") :]
     assert "最後まで終わりませんでした（終了の番号 {0}）" in after
 
 
-def test_install_stops_on_drive_root_or_foreign_items_first():
-    """展開したフォルダ（-Source）がドライブの直下か、配布用パッケージにないものがあれば、Python を動かす前（移す・コピー
-    する・消す前）に止める。止める文は、することを先に書く"""
-    main = body(script(), "Invoke-Main")
-    assert (
-        main.index("if (Get-InstalledFolder $Source)")
-        < main.index("if (Test-DriveRoot $Source)")
-        < main.index("$Foreign = Get-ForeignItems $Source")
-        < main.index("$Python = ")
-    )
-    for line in main.splitlines():
-        if "配布用パッケージにないもの" in line or "ドライブの直下" in line:
-            assert 'Msg "ZIP を新しいフォルダに展開し直して' in line
-            assert '"Extract the ZIP again into a new folder' in line
-
-
-@pytest.mark.skipif(PWSH is None, reason=PWSH_MISSING)
-def test_drive_root_and_foreign_items_are_found(tmp_path):
-    """ドライブの直下（末尾の \\ を除いた「E:」の形を含む）を見分け、展開したフォルダの直下の、配布用パッケージにない
-    もの（隠しファイルも）を名前で返す。名前は大文字と小文字を区別しない。UNC のドライブの直下（\\\\server\\share）は、
-    Windows の GetPathRoot で見分ける（この環境では確かめられない）"""
+def test_install_never_changes_extracted_folder():
+    """install.ps1 は、展開したフォルダ（-Source）を移さず、コピーせず、消さず、何も書き込まない（読むのは app\\app.json と
+    app\\app.zip だけ）。そのため、展開したフォルダの中身（配布用パッケージにないもの・リンク）と置き場所（ドライブの直下）を
+    確かめない。本体の ZIP を確かめてから（Read-AppPackage）、種類を尋ねる"""
     text = script()
-    items = next(
-        line for line in text.splitlines() if line.startswith("$PackageItems = ")
+    code = code_only(text)
+    for word in (
+        "Move-Item",
+        "Copy-Item",
+        "$PackageItems",
+        "Test-DriveRoot",
+        "Get-ForeignItems",
+    ):
+        assert word not in code, word
+    for line in code.splitlines():
+        if "$Source" in line:
+            assert not re.search(
+                r"(Remove-Item|Rename-Item|Set-Content|New-Item|Out-File)", line
+            ), line
+    assert '$AppZip = Join-Path $Source "app\\app.zip"' in text
+    assert '$AppJson = Join-Path $Source "app\\app.json"' in text
+    main = body(text, "Invoke-Main")
+    assert main.index("$App = Read-AppPackage") < main.index("$Choice = Get-KindAnswer")
+    assert main.index("$App = Read-AppPackage") < main.index(
+        "if ($Elevated) { Install-AllUsers $App; return }"
     )
-    ps = (
-        items
-        + "\n"
-        + body(text, "Test-DriveRoot")
-        + body(text, "Get-ForeignItems")
-        + f"$work = '{tmp_path}'\n"
-        + """\
-$package = Join-Path $work "package"
-New-Item -ItemType Directory -Force -Path (Join-Path $package "python"), (Join-Path $package "scripts"), (Join-Path $package "licenses") | Out-Null
-foreach ($n in @("install.bat", "uninstall.bat", "start.bat", "sumikeshi-cli.bat", "README-ja.txt", "README-en.txt", "VERSION.TXT")) { Set-Content -LiteralPath (Join-Path $package $n) "x" }
-$clean = @(Get-ForeignItems $package)
-Set-Content -LiteralPath (Join-Path $package "user.xlsx") "x"
-Set-Content -LiteralPath (Join-Path $package ".hidden") "x"
-New-Item -ItemType Directory -Force -Path (Join-Path $package "old_forms") | Out-Null
-[ordered]@{
-    roots = @(@("/", "E:", "e:", (Join-Path $work "x"), $package) | ForEach-Object { Test-DriveRoot $_ })
-    clean = $clean
-    foreign = @(Get-ForeignItems $package | Sort-Object)
-} | ConvertTo-Json -Depth 3 -Compress
-"""
-    )
-    got = run_json(ps, tmp_path / "pwsh")
-    assert got == {
-        "roots": [True, True, True, False, False],
-        "clean": [],
-        "foreign": [".hidden", "old_forms", "user.xlsx"],
-    }
 
 
 def test_install_kinds_do_their_own_steps():
-    """自分だけ：自分のプロセスを見て、同じドライブなら移動（UNC と別のドライブはコピー）、HKCU、その利用者の
-    デスクトップとスタートメニュー、サンプルの様式の問い（名前と年分）。すべてのユーザー：PC 全体のプロセスを見て、
-    コピー、HKLM、共通のデスクトップとすべてのユーザーのスタートメニュー。利用者ごとのことはしない"""
+    """自分だけ：自分のプロセスを見て、本体を展開して入れ（Install-Files）、HKCU、その利用者のデスクトップとスタートメニュー、
+    サンプルの様式の問い（名前と年分）。すべてのユーザー：PC 全体のプロセスを見て、同じく本体を展開して入れ、HKLM、共通の
+    デスクトップとすべてのユーザーのスタートメニュー。利用者ごとのことはしない。バージョンは app.json の値"""
     text = script()
     per_user = body(text, "Install-PerUser")
-    assert per_user.index("Get-ToolUsers $Dir\n") < per_user.index("Install-Files")
-    assert '$Source.StartsWith("\\\\")' in per_user and "GetPathRoot" in per_user
+    assert per_user.index("Get-ToolUsers $Dir\n") < per_user.index(
+        "Install-Files $Dir $App"
+    )
     assert (
         'GetFolderPath("Desktop")' in per_user
         and 'GetFolderPath("Programs")' in per_user
@@ -384,9 +368,8 @@ def test_install_kinds_do_their_own_steps():
     assert '"sumikeshi_studio.forminstall", "--years"' in per_user
     all_users = body(text, "Install-AllUsers")
     assert all_users.index("Get-ToolUsers $Dir -AllUsers") < all_users.index(
-        "Install-Files"
+        "Install-Files $Dir $App"
     )
-    assert "Install-Files $Dir $false" in all_users  # コピー
     assert 'GetFolderPath("CommonDesktopDirectory")' in all_users
     assert 'GetFolderPath("CommonPrograms")' in all_users
     for per_user_thing in (
@@ -397,66 +380,236 @@ def test_install_kinds_do_their_own_steps():
         "HKCU",
     ):
         assert per_user_thing not in all_users, per_user_thing
+    for kind in (per_user, all_users):
+        assert "$App.version" in kind and "Invoke-Compile $Dir" in kind
+        assert kind.index("Install-Files $Dir $App") < kind.index("Invoke-Compile $Dir")
 
 
-def test_install_files_keep_previous_until_new_is_in():
-    """前の導入は .old に名前を変えてから入れ（変えられなければ使われているとして中止）、コピーは .new に書いてから
-    名前を変える。プロセスは、管理者権限の段階では PC 全体を、そうでなければ自分のものを見る"""
+def test_install_files_check_before_replacing_previous():
+    """本体を入れる処理：空きを確かめ、.new に展開し、ファイルの数を app.json と比べ、.new の Python で部品を確かめて
+    （Test-AppPython。nativecheck）から、前の導入を .old に名前を変え（変えられなければ使われているとして中止）、.new を導入先に
+    名前を変える。どこかで止まったら .new を消す。プロセスは、管理者権限の段階では PC 全体を、そうでなければ自分のものを見る"""
     text = script()
     files = body(text, "Install-Files")
-    assert (
-        files.count("Rename-Item -LiteralPath $Dir -NewName (Split-Path $Old -Leaf)")
-        == 2
+    order = [
+        "$Free = Get-FreeBytes",
+        "[IO.Compression.ZipFile]::ExtractToDirectory($AppZip, $New)",
+        "if ($Count -ne [int]$App.files)",
+        "$Ok = Test-AppPython $New (Test-Path -LiteralPath $Dir)",
+        "Rename-Item -LiteralPath $Dir -NewName (Split-Path $Old -Leaf)",
+        "Remove-Item -LiteralPath $New -Recurse -Force",
+        "Rename-Item -LiteralPath $New -NewName (Split-Path $Dir -Leaf)",
+    ]
+    assert [files.index(w) for w in order] == sorted(files.index(w) for w in order)
+    python = body(text, "Test-AppPython")
+    assert '$Python = Join-Path $New "python\\python.exe"' in python
+    assert python.index('& $Python -I -B -c "pass"') < python.index(
+        "sumikeshi_studio.nativecheck"
     )
-    assert "Copy-Item -LiteralPath $Source -Destination $New -Recurse" in files
-    assert files.index("Copy-Item") < files.rindex("Rename-Item -LiteralPath $New")
+    assert "if ($Code -eq 20) { return $false }" in python
     users = body(text, "Get-ToolUsers")
     assert "Win32_Process" in users and "GetOwner" in users and "Get-Process" in users
 
 
-@pytest.mark.skipif(PWSH is None, reason=PWSH_MISSING)
-def test_update_leaves_no_files_of_previous_version(tmp_path):
-    """更新では、導入先のフォルダを新しいものに置き換えるので、前のバージョンにだけあったファイル（0.3.1 までの入口の
-    setup.bat・sumikeshi.bat）は導入先に残らない。移動でもコピーでも同じで、.old・.new も残らない"""
-    text = script()
-    msg = next(line for line in text.splitlines() if line.startswith("function Msg("))
-    ps = (
-        f"$Lang = 'ja'\n{msg}\n"
-        + body(text, "Install-Files")
-        + body(text, "Remove-Old")
-        + f"$work = '{tmp_path}'\n"
-        + """\
+# 本体の ZIP の確かめ（Read-AppPackage）と、本体を入れる処理（Install-Files）を、本物の関数のまま動かす。.new の Python の
+# 確かめ（Windows でしか動かない）・空き・名前の変更（使われているとき）・出す文は、見立てに置き換える
+INSTALL_FILES_HARNESS = r"""
+$ErrorActionPreference = "Stop"
+$Lang = "ja"
+<FUNCTIONS>
+$Messages = New-Object System.Collections.Generic.List[string]
+function Write-Host([string]$Text) { $script:Messages.Add($Text) }
+function Test-AppPython([string]$New, [bool]$Previous) { $script:PreviousSeen = $Previous; return -not $script:Blocked }
+function Get-FreeBytes([string]$Folder) { return $script:Free }
+function Rename-Item {
+    param([string]$LiteralPath, [string]$NewName)
+    if ($script:InUse -and $LiteralPath -eq $script:Dir) { throw "使われています" }
+    if ($script:NewFails -and $LiteralPath -eq "$($script:Dir).new") { throw "新しいファイルが使われています" }
+    if ($script:RestoreFails -and $LiteralPath -eq "$($script:Dir).old") { throw "前のファイルが使われています" }
+    Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName
+}
+$SpaceMargin = 1.25
+$work = '<WORK>'
 $result = [ordered]@{}
-foreach ($move in @($true, $false)) {
-    $base = Join-Path $work ("move_" + $move)
+$result.package = [ordered]@{}
+foreach ($case in @("ok", "nojson", "nozip", "size", "sha")) {
+    $Source = Join-Path $work "package_$case"
+    $AppZip = Join-Path $Source "app/app.zip"
+    $AppJson = Join-Path $Source "app/app.json"
+    $Messages.Clear()
+    $App = Read-AppPackage
+    $result.package[$case] = [ordered]@{ ok = [bool]$App; files = $(if ($App) { $App.files } else { $null }); messages = @($Messages) }
+}
+$Source = Join-Path $work "package_ok"
+$AppJson = Join-Path $Source "app/app.json"
+$result.install = [ordered]@{}
+foreach ($case in @("update", "fresh", "count", "blocked", "inuse", "space", "broken", "outside", "swapfail", "restorefail", "freshswapfail")) {
+    $AppZip = Join-Path $Source $(if ($case -eq "broken") { "app/broken.zip" } elseif ($case -eq "outside") { "app/outside.zip" } else { "app/app.zip" })
+    $App = [IO.File]::ReadAllText($AppJson) | ConvertFrom-Json
+    if ($case -eq "count") { $App.files = 99 }
+    $base = Join-Path $work "install_$case"
     $Dir = Join-Path $base "SumikeshiStudio"
-    $Source = Join-Path $base "sumikeshi-studio"
-    New-Item -ItemType Directory -Force -Path $Dir, $Source | Out-Null
-    foreach ($n in @("setup.bat", "sumikeshi.bat", "start.bat")) { Set-Content -LiteralPath (Join-Path $Dir $n) "old" }
-    foreach ($n in @("install.bat", "sumikeshi-cli.bat", "start.bat")) { Set-Content -LiteralPath (Join-Path $Source $n) "new" }
-    $ok = Install-Files $Dir $move
-    Remove-Old $Dir
-    $result["$move"] = [ordered]@{
+    if ($case -notin @("fresh", "freshswapfail")) {
+        New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+        foreach ($n in @("setup.bat", "start.bat")) { Set-Content -LiteralPath (Join-Path $Dir $n) "old" }
+    }
+    $Blocked = $case -eq "blocked"
+    $InUse = $case -eq "inuse"
+    $NewFails = $case -in @("swapfail", "restorefail", "freshswapfail")
+    $RestoreFails = $case -eq "restorefail"
+    $Free = $(if ($case -eq "space") { 1 } else { [long]1e15 })
+    $Messages.Clear()
+    $PreviousSeen = $null
+    $ok = Install-Files $Dir $App
+    # 導入の手順と同じく、前の導入（.old）を消すのは、入れ終わったときだけ
+    if ($ok) { Remove-Old $Dir }
+    $result.install[$case] = [ordered]@{
         ok = $ok
-        files = @(Get-ChildItem -LiteralPath $Dir -Name | Sort-Object)
-        start = (Get-Content -LiteralPath (Join-Path $Dir "start.bat"))
+        files = @(if (Test-Path -LiteralPath $Dir) { Get-ChildItem -LiteralPath $Dir -Recurse -File -Name | ForEach-Object { $_.Replace("\", "/") } | Sort-Object })
         leftovers = @(@("$Dir.old", "$Dir.new") | Where-Object { Test-Path -LiteralPath $_ }).Count
+        kept = @(if (Test-Path -LiteralPath "$Dir.old") { Get-ChildItem -LiteralPath "$Dir.old" -Recurse -File -Name | ForEach-Object { $_.Replace("\", "/") } | Sort-Object })
+        outside = Test-Path -LiteralPath (Join-Path $base "evil.txt")
+        previous = $PreviousSeen
+        messages = @($Messages)
     }
 }
-$result | ConvertTo-Json -Depth 4 -Compress
+$result | ConvertTo-Json -Depth 5 -Compress
 """
-    )
-    got = run_json(ps, tmp_path / "pwsh")
-    for move in ("True", "False"):
-        assert got[move] == {
-            "ok": True,
-            "files": ["install.bat", "start.bat", "sumikeshi-cli.bat"],
-            "start": "new",
-            "leftovers": 0,
-        }, move
+
+
+def write_package(
+    folder: Path, files: dict[str, str], json_change=None, zip_name="app.zip"
+):
+    """配布用パッケージに見立てたフォルダ（app\\app.zip と app\\app.json）を作る。json_change で app.json の値を変える"""
+    import hashlib
+    import zipfile
+
+    app = folder / "app"
+    app.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(app / zip_name, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+    data = (app / zip_name).read_bytes()
+    values = {"version": "9.9.9", "zip": "app.zip", "files": len(files), "bytes": len(data),
+              "sha256": hashlib.sha256(data).hexdigest()}  # fmt: skip
+    if json_change:
+        json_change(values)
+    if zip_name == "app.zip":
+        (app / "app.json").write_text(json.dumps(values), "ascii")
 
 
 @pytest.mark.skipif(PWSH is None, reason=PWSH_MISSING)
+def test_install_files_extract_check_and_replace(tmp_path):
+    """Read-AppPackage は、app.json があり、app.zip の大きさと SHA-256 が app.json の値と同じときだけ値を返し、そうでなければ
+    展開し直すように出して $null。Install-Files は、本体を .new に展開して前の導入と入れ替える（前のバージョンにだけあった
+    ファイルは残らない。導入がなければ、そのまま入れる）。ファイルの数が合わない・部品が止められた・使われている・空きが
+    足りない・ZIP を展開できない・展開先の外を指す項目があるとき、.new を導入先に名前を変えられないときは、止めて、前の導入を
+    そのままにし（.old に名前を変えた後なら、導入先の名前に戻す）、.new を残さない。前の導入を戻すことも失敗したときは、.old を
+    残し、その場所と、導入先の名前に戻すことを出す。
+    空きが足りないときは、展開する前に止め、何も変えていないと出す。展開先の外を指す項目は、.NET の ExtractToDirectory が拒み、
+    外にファイルを書かない（この環境の .NET。Windows PowerShell 5.1 の .NET Framework での動きは、試験用の仮想マシンで確かめる）"""
+    files = {
+        "start.bat": "new",
+        "python/python.exe": "MZ",
+        "scripts/uninstall.ps1": "u",
+    }
+    write_package(tmp_path / "package_ok", files)
+    write_package(tmp_path / "package_ok", {}, zip_name="broken.zip")
+    (tmp_path / "package_ok" / "app" / "broken.zip").write_bytes(b"PK\\x03\\x04 broken")
+    write_package(
+        tmp_path / "package_ok",
+        {"../evil.txt": "x", "start.bat": "new"},
+        zip_name="outside.zip",
+    )
+    write_package(tmp_path / "package_nojson", files)
+    (tmp_path / "package_nojson" / "app" / "app.json").unlink()
+    write_package(tmp_path / "package_nozip", files)
+    (tmp_path / "package_nozip" / "app" / "app.zip").unlink()
+    write_package(
+        tmp_path / "package_size", files, lambda v: v.update(bytes=v["bytes"] + 1)
+    )
+    write_package(tmp_path / "package_sha", files, lambda v: v.update(sha256="0" * 64))
+    text = script()
+    functions = "\n".join(
+        [next(line for line in text.splitlines() if line.startswith("function Msg("))]
+        + [
+            body(text, name)
+            for name in (
+                "Read-AppPackage",
+                "Get-UnpackedBytes",
+                "Install-Files",
+                "Remove-Old",
+            )
+        ]
+    )
+    ps = INSTALL_FILES_HARNESS.replace("<FUNCTIONS>", functions).replace(
+        "<WORK>", str(tmp_path)
+    )
+    got = run_json(ps, tmp_path / "pwsh")
+    broken = "配布用パッケージの app\\app.zip が見つからないか、壊れています。"
+    assert got["package"]["ok"] == {"ok": True, "files": 3, "messages": []}
+    for case in ("nojson", "nozip", "size", "sha"):
+        assert got["package"][case]["ok"] is False, case
+        assert got["package"][case]["messages"][0].startswith(broken), case
+    new = ["python/python.exe", "scripts/uninstall.ps1", "start.bat"]
+    old = ["setup.bat", "start.bat"]
+    install = got["install"]
+    assert install["update"] == {"ok": True, "files": new, "leftovers": 0, "kept": [], "outside": False,
+                                 "previous": True,
+                                 "messages": [f"インストール先（{tmp_path}/install_update/SumikeshiStudio）に展開しています…"]}  # fmt: skip
+    assert install["fresh"]["ok"] is True and install["fresh"]["files"] == new
+    # 部品の確認に、前の導入があるか（止められて中止したときの文に、前の導入がそのままであることを入れるか）を渡す
+    assert (install["fresh"]["previous"], install["blocked"]["previous"]) == (
+        False,
+        True,
+    )
+    for case in ("count", "blocked", "inuse", "space", "broken", "outside", "swapfail"):
+        assert (
+            install[case]["ok"],
+            install[case]["files"],
+            install[case]["leftovers"],
+        ) == (False, old, 0), case
+    assert install["outside"]["outside"] is False
+    assert (
+        "展開したファイルの数（3）が、配布用パッケージの数（99）と合わないため"
+        in install["count"]["messages"][-1]
+    )
+    assert (
+        install["inuse"]["messages"][-1].startswith("インストール先（")
+        and "使われているため" in install["inuse"]["messages"][-1]
+    )
+    (space,) = install["space"]["messages"]
+    assert "空きが足りないため、中止しました" in space and "何も変えていません" in space
+    for case in ("broken", "outside"):
+        assert "展開できなかったため、中止しました" in install[case]["messages"][-1], (
+            case
+        )
+        assert "前のインストールは、そのままです" in install[case]["messages"][-1], case
+    dirs = {c: f"{tmp_path}/install_{c}/SumikeshiStudio" for c in ("swapfail", "restorefail", "freshswapfail")}  # fmt: skip
+    assert install["swapfail"]["messages"][-1] == (
+        f"インストール先（{dirs['swapfail']}）を新しいファイルに入れ替えられなかったため、中止しました"
+        "（新しいファイルが使われています）。前のインストールは、そのままです。少し待ってから、もう一度実行してください。"
+    )
+    restore = install["restorefail"]
+    assert (restore["ok"], restore["files"], restore["leftovers"], restore["kept"]) == (
+        False,
+        [],
+        1,
+        old,
+    )
+    assert restore["messages"][-1] == (
+        f"インストール先（{dirs['restorefail']}）を新しいファイルに入れ替えられず、前のインストールも元に戻せなかったため、"
+        f"中止しました（前のファイルが使われています）。ツールを使う前に、フォルダ {dirs['restorefail']}.old の名前を "
+        "SumikeshiStudio に戻すか、もう一度インストールしてください。"
+    )
+    fresh = install["freshswapfail"]
+    assert (fresh["ok"], fresh["files"], fresh["leftovers"]) == (False, [], 0)
+    assert fresh["messages"][-1] == (
+        f"インストール先（{dirs['freshswapfail']}）に新しいファイルを置けなかったため、中止しました"
+        "（新しいファイルが使われています）。少し待ってから、もう一度実行してください。"
+    )
+
+
 def test_update_uses_kind_of_previous_installation(tmp_path):
     """このアカウントから見て前のインストール（アプリの一覧の鍵か、インストール先のフォルダ）が見つかれば、種類を
     尋ねずに同じ種類を答えにし、そのことを1行出す。どちらもないときと両方あるときは、-Kind のまま（空なら尋ねる。
@@ -524,7 +677,7 @@ $result | ConvertTo-Json -Depth 4 -Compress
 
 
 def test_install_starts_python_isolated_and_elevates_itself():
-    """Python は -I で起動し、展開した場所で動かすとき（起動と部品の確認）は -B で .pyc を書かない。問いを出す
+    """Python は -I で起動し、.new で動かすとき（起動と部品の確認）は -B で .pyc を書かない。問いを出す
     Python は、出力を取り込まずに同じコンソールで動かす。すべてのユーザー向けは、言語と -NoWait を渡して管理者権限で
     自分を起動し直す。終わるときは、-NoWait がなければ Enter を待つ"""
     text = script()
@@ -532,7 +685,7 @@ def test_install_starts_python_isolated_and_elevates_itself():
         r'& (?:\$Python|\(Join-Path \$Dir "python\\python\.exe"\)) (\S+)', text
     )
     arrays = re.findall(r'Invoke-Python [^@\n]*@\(("[^)]*)\)', text)
-    assert len(direct) >= 3 and len(arrays) == 1
+    assert len(direct) >= 2
     assert set(direct) == {"-I"}
     assert [a for a in arrays if not a.startswith('"-I"')] == []
     assert (
@@ -542,8 +695,10 @@ def test_install_starts_python_isolated_and_elevates_itself():
     assert 'Invoke-Python (Join-Path $Dir "python\\python.exe") $FormArguments' in text
     assert (
         '& $Python -I -B -c "pass"' in text
-        and '@("-I", "-B", "-m", "sumikeshi_studio.nativecheck")' in text
+        and '$CheckArguments = @("-I", "-B", "-m", "sumikeshi_studio.nativecheck")'
+        in text
     )
+    assert "Invoke-Python $Python $CheckArguments" in text
     assert "-NoNewWindow -Wait -PassThru" in body(text, "Invoke-Python")
     assert '"-Elevated", "-Language", $Lang, "-WindowsLanguage", $WinLang)' in text
     assert 'if ($NoWait) { $Arguments += "-NoWait" }' in body(text, "Invoke-Main")
@@ -812,8 +967,88 @@ def test_uninstall_reads_forms_folder_with_the_same_rules():
     assert "$Section -ceq \"forms\" -and $Text -cmatch '^folder\\s*=(.*)$'" in read
     main = body(text, "Invoke-Main")
     assert f'$DefaultForms = Join-Path $Data "{formstore.DEFAULT_FOLDER}"' in main
-    assert main.index("Read-FormsFolder") < main.index("$RemoveData = Read-Yes")
+    assert main.index("$Forms = Get-SavedFormsFolder $Settings") < main.index(
+        "$RemoveData = Read-Yes"
+    )
     assert "は、既定の場所でないので削除しません。" in main
+
+
+def ps_text(value: str) -> str:
+    """PowerShell の単一引用符の文字列"""
+    return "'" + value.replace("'", "''") + "'"
+
+
+@pytest.mark.skipif(PWSH is None, reason=PWSH_MISSING)
+def test_saved_settings_are_read_from_settings_json_first(tmp_path, monkeypatch):
+    """導入とアンインストールは、ツールの設定のファイル（prefs が書く settings.json）の言語と様式のフォルダを読む。
+    settings.json がなければ、前のバージョンの設定のファイル（QSettings が書いた SumikeshiStudio.ini）を読む。settings.json が
+    あれば INI は読まない。settings.json が JSON として読めないとき・値が文字列でないときは、言語は読まず（Windows の表示の
+    言語に進む）、様式のフォルダは読めない（$null）とする"""
+    QtCore = pytest.importorskip("PySide6.QtCore", exc_type=ImportError)
+    from sumikeshi_studio import prefs
+
+    def appdata(name: str):
+        monkeypatch.setenv("APPDATA", str(tmp_path / name))
+        prefs.path().parent.mkdir(parents=True)
+        return prefs.path()
+
+    def old(language: str, folder: str):
+        settings = QtCore.QSettings(
+            str(prefs.ini_path()), QtCore.QSettings.Format.IniFormat
+        )
+        settings.setValue(prefs.LANGUAGE_KEY, language)
+        settings.setValue(prefs.FORMS_FOLDER_KEY, folder)
+        settings.sync()
+
+    expected = {}
+    for n, folder in enumerate(FOLDERS):
+        appdata(f"json{n}")
+        prefs.set_value(prefs.FORMS_FOLDER_KEY, folder)
+        prefs.save_language(prefs.i18n.EN if n % 2 else prefs.i18n.JA)
+        expected[f"json{n}"] = [prefs.saved_language(), folder]
+    appdata("both")
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, FOLDERS[1])
+    prefs.save_language(prefs.i18n.JA)
+    old("en", FOLDERS[0])
+    expected["both"] = ["ja", FOLDERS[1]]
+    appdata("broken").write_text('{"ui/language": "en", ', "utf-8")
+    old("en", FOLDERS[0])
+    expected["broken"] = [None, None]
+    appdata("no_keys")
+    prefs.set_samples_offered()
+    old("en", FOLDERS[0])
+    expected["no_keys"] = [None, ""]
+    appdata("other_types").write_text(
+        json.dumps({prefs.FORMS_FOLDER_KEY: ["C:\\a"], prefs.LANGUAGE_KEY: "EN"}),
+        "utf-8",
+    )
+    expected["other_types"] = [None, None]
+    appdata("array").write_text("[1, 2]", "utf-8")
+    expected["array"] = [None, ""]
+    appdata("ini_only")
+    old("en", FOLDERS[1])
+    expected["ini_only"] = ["en", FOLDERS[1]]
+    appdata("none")
+    expected["none"] = [None, ""]
+    functions = "\n".join(
+        [body(script(), "Get-SavedLanguage")]
+        + [
+            body(script(UNINSTALL), name)
+            for name in (
+                "ConvertFrom-QtIniValue",
+                "Read-FormsFolder",
+                "Get-SavedFormsFolder",
+            )
+        ]
+    )
+    calls = "".join(
+        f"$env:APPDATA = {ps_text(str(tmp_path / name))}; "
+        f"$r[{ps_text(name)}] = @((Get-SavedLanguage), "
+        '(Get-SavedFormsFolder (Join-Path $env:APPDATA "SumikeshiStudio")))\n'
+        for name in expected
+    )
+    ps = f"{functions}\n$r = [ordered]@{{}}\n{calls}$r | ConvertTo-Json -Depth 3"
+    assert run_json(ps, tmp_path / "pwsh") == expected
 
 
 @pytest.mark.skipif(PWSH is None, reason=PWSH_MISSING)
@@ -876,3 +1111,174 @@ def test_uninstall_tells_forms_folder_in_data_is_deleted(tmp_path):
         "起動の画面で選んだ様式のフォルダ {2} を含む）も削除しますか？" in main[inside:]
     )
     assert "か {1} の中にあれば削除し、ほかの場所にあれば削除しません。" in main
+
+
+# 部品の確認（Test-AppPython）を、本物の関数のまま動かす。.new の python.exe は、受け取った引数を args.txt に書き、決めた
+# 終了の番号で終わるシェルのスクリプトに置き換える（Windows の Python は、この環境で動かせないため）
+TEST_APP_PYTHON_HARNESS = r"""
+$ErrorActionPreference = "Stop"
+$Lang = "ja"
+$Tell = "（スクリーンショット）"
+<FUNCTIONS>
+$Messages = New-Object System.Collections.Generic.List[string]
+function Write-Host([string]$Text) { $script:Messages.Add($Text) }
+$result = [ordered]@{}
+foreach ($case in @("passed", "blocked", "other", "notstarted", "previous")) {
+    $New = Join-Path '<WORK>' "$case/SumikeshiStudio.new"
+    $Messages.Clear()
+    $ok = Test-AppPython $New ($case -eq "previous")
+    $result[$case] = [ordered]@{ ok = $ok; messages = @($Messages); args = @(Get-Content -LiteralPath (Join-Path $New "args.txt")) }
+}
+$result | ConvertTo-Json -Depth 5 -Compress
+"""
+
+FAKE_PYTHON = """#!/bin/sh
+echo "$*" >> "$(dirname "$0")/../args.txt"
+case "$*" in
+  *"-c pass"*) exit {start} ;;
+  *nativecheck*) exit {check} ;;
+esac
+exit 99
+"""
+
+
+@pytest.mark.skipif(PWSH is None, reason=PWSH_MISSING)
+def test_app_python_check_branches(tmp_path):
+    """Test-AppPython は、.new の Python を -I -B -c "pass" で起動してから、部品の確認（-I -B -m sumikeshi_studio.nativecheck）を
+    動かす。確認の終了の番号が 0 なら続け（$true）、20（部品が止められた。文は nativecheck が出す）なら止め（$false）、ほかの番号
+    なら、確かめられなかったことを出して続ける（$true）。Python が 0 でない番号で終われば、展開し直すように出して止める。前の
+    導入があれば、確認に --previous を渡す"""
+    codes = {"passed": (0, 0), "blocked": (0, 20), "other": (0, 3), "notstarted": (1, 0), "previous": (0, 0)}  # fmt: skip
+    for case, (start, check) in codes.items():
+        python = tmp_path / case / "SumikeshiStudio.new" / "python" / "python.exe"
+        python.parent.mkdir(parents=True)
+        python.write_text(FAKE_PYTHON.format(start=start, check=check), "ascii")
+        python.chmod(0o755)
+    text = script()
+    functions = "\n".join(
+        [next(line for line in text.splitlines() if line.startswith("function Msg("))]
+        + [
+            body(text, name)
+            for name in ("Test-Blocked", "Test-AppPython", "Invoke-Python")
+        ]
+    )
+    ps = TEST_APP_PYTHON_HARNESS.replace("<FUNCTIONS>", functions).replace(
+        "<WORK>", str(tmp_path)
+    )
+    got = run_json(ps, tmp_path / "pwsh")
+    checking = "ツールの部品を読み込めるかを確かめています…"
+    run = ["-I -B -c pass", "-I -B -m sumikeshi_studio.nativecheck"]
+    assert got["passed"] == {"ok": True, "messages": [checking], "args": run}
+    assert got["blocked"] == {"ok": False, "messages": [checking], "args": run}
+    other = "部品を確かめられませんでした（終了の番号 3）。インストールは続けます。"
+    assert got["other"] == {"ok": True, "messages": [checking, other], "args": run}
+    ended = (
+        "同梱の Python（python\\python.exe）が、終了の番号 1 で終わりました。ZIP をすべて展開し直してから、"
+        "もう一度実行してください。（スクリーンショット）"
+    )
+    assert got["notstarted"] == {"ok": False, "messages": [ended], "args": run[:1]}
+    assert got["previous"]["args"] == [run[0], run[1] + " --previous"]
+
+
+# 導入先ごとの mutex（Enter-InstallLock）を、本物の関数のまま、別々の pwsh のプロセスで取り合う。role が hold のプロセスは、
+# mutex を取ったことを書いてから、<WORK>/release ができるまで待ち、mutex を放さずに終わる（異常終了と同じく、放されずに残る）。
+# role が install のプロセスは、自分だけの導入（Install-PerUser）を動かす（取れたら、後の処理は見立てに置き換える）
+INSTALL_LOCK_HARNESS = r"""
+$ErrorActionPreference = "Stop"
+$Lang = "ja"
+<FUNCTIONS>
+$Messages = New-Object System.Collections.Generic.List[string]
+function Write-Host([string]$Text) { $script:Messages.Add($Text) }
+function Get-ToolUsers { return @() }
+function Show-Update { }
+function Get-InstalledVersion { return $null }
+function Install-Files([string]$Dir, $App) { $script:Messages.Add("入れた"); return $false }
+$PerUserDir = '<WORK>/SumikeshiStudio'
+$role = $args[0]
+if ($role -eq "hold") {
+    $Lock = Enter-InstallLock $PerUserDir
+    [Console]::Out.WriteLine("held: $([bool]$Lock)")
+    [Console]::Out.Flush()
+    $end = (Get-Date).AddSeconds(120)
+    while (-not (Test-Path -LiteralPath '<WORK>/release') -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 100 }
+    exit 0
+}
+$script:ExitCode = 1
+Install-PerUser $null
+[ordered]@{ messages = @($Messages); exit = $script:ExitCode; left = @(@("$PerUserDir.new", "$PerUserDir.old") | Where-Object { Test-Path -LiteralPath $_ }).Count } | ConvertTo-Json -Compress
+"""
+
+
+@pytest.mark.skipif(PWSH is None, reason=PWSH_MISSING)
+def test_install_stops_while_same_folder_is_being_installed(tmp_path):
+    """同じ導入先への導入が動いているあいだに始めた導入は、何も変えずに（前の導入が部品の確認に使う .new と、.old も消さずに）、
+    中止したことと、動いている導入が終わってからもう一度実行することを出して止まる。動いていた導入のプロセスが mutex を
+    放さずに終わっても（異常終了）、次の導入は止まらない"""
+    text = script()
+    functions = "\n".join(
+        [next(line for line in text.splitlines() if line.startswith("function Msg("))]
+        + [
+            body(text, name)
+            for name in (
+                "Enter-InstallLock",
+                "Exit-InstallLock",
+                "Remove-Leftovers",
+                "Install-PerUser",
+            )
+        ]
+    )
+    work = tmp_path / "pwsh"
+    work.mkdir()
+    ps = work / "lock.ps1"
+    ps.write_text(INSTALL_LOCK_HARNESS.replace("<FUNCTIONS>", functions).replace("<WORK>", str(tmp_path)), "utf-8")  # fmt: skip
+    for leftover in ("SumikeshiStudio.new", "SumikeshiStudio.old"):
+        (tmp_path / leftover).mkdir()
+    command = [PWSH, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(ps)]
+    env = pwsh_env(work)
+    holder = subprocess.Popen(command + ["hold"], stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)  # fmt: skip
+    try:
+        assert holder.stdout.readline().strip() == "held: True"
+        busy = subprocess.run(command + ["install"], capture_output=True, text=True, encoding="utf-8", env=env,
+                              timeout=180, check=True)  # fmt: skip
+    finally:
+        (tmp_path / "release").touch()
+        holder.wait(timeout=180)
+    stopped = (
+        "同じインストール先へのインストールが実行中のため、中止しました。実行中のインストールが終わってから、"
+        "もう一度実行してください。"
+    )
+    assert json.loads(busy.stdout) == {"messages": [stopped], "exit": 1, "left": 2}
+    after = subprocess.run(command + ["install"], capture_output=True, text=True, encoding="utf-8", env=env,
+                           timeout=180, check=True)  # fmt: skip
+    assert json.loads(after.stdout) == {"exit": 1, "left": 0, "messages": ["入れた"]}
+
+
+@pytest.mark.skipif(PWSH is None, reason=PWSH_MISSING)
+def test_leftovers_keep_previous_installation_without_installed_folder(tmp_path):
+    """導入の始めに残ったフォルダを消すとき、導入先がなく .old があれば（入れ替えと、前の導入を元に戻す処理の両方が失敗した
+    後）、.old を消さずに導入先の名前に戻す。導入先があれば、今までどおり .new と .old を消す"""
+    for case in ("restore", "remove"):
+        base = tmp_path / case
+        (base / "SumikeshiStudio.old").mkdir(parents=True)
+        (base / "SumikeshiStudio.old" / "start.bat").write_text("old", "ascii")
+        (base / "SumikeshiStudio.new").mkdir()
+        if case == "remove":
+            (base / "SumikeshiStudio").mkdir()
+    text = script()
+    ps = (
+        body(text, "Remove-Leftovers")
+        + r"""
+$result = [ordered]@{}
+foreach ($case in @("restore", "remove")) {
+    $Dir = Join-Path '<WORK>' "$case/SumikeshiStudio"
+    Remove-Leftovers $Dir
+    $result[$case] = @(Get-ChildItem -LiteralPath (Split-Path $Dir) -Recurse -Name | ForEach-Object { $_.Replace("\", "/") } | Sort-Object)
+}
+$result | ConvertTo-Json -Compress
+""".replace("<WORK>", str(tmp_path))
+    )
+    got = run_json(ps, tmp_path / "pwsh")
+    assert got == {
+        "restore": ["SumikeshiStudio", "SumikeshiStudio/start.bat"],
+        "remove": ["SumikeshiStudio"],
+    }

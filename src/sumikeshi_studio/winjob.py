@@ -7,7 +7,7 @@
 Windows がジョブの中のプロセスを終わらせる。プロセスの名前や番号（pid）で探して終わらせることはしない（ツールを
 2つ起動したときに、もう片方を巻き込まないため。pid は Windows が使い回すことがある）。
 
-解析のプロセスは、立ち上げるときに、確保できるメモリを ANALYSIS_MEMORY_LIMIT に限るジョブにも入る（limit_memory。
+解析のプロセスは、立ち上げるときに、確保できるメモリを analysis_memory_limit の上限に限るジョブにも入る（limit_memory。
 画面のプロセスのジョブの中に入れ子にする。入れ子のジョブは Windows 8 から）。細工した PDF で PDFium が部品を展開し
 続けても、PC 全体の空きメモリを使い切る前に、そのプロセスの確保が失敗して終わる（そのページは処理できないページに
 なる）。画面のプロセスには上限を付けない。
@@ -25,16 +25,22 @@ from ctypes import wintypes
 
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x100
-# 解析のプロセス1つが確保できるメモリ（バイト。ジョブの上限は、プロセスがコミットしたメモリで数える）。開発の環境
-# （Linux・論理 CPU 8）で測った、解析のプロセスと同じ関数を動かしたプロセスの物理メモリの最大（VmHWM）：画素の数が
-# 上限（imaging.MAX_PIXELS）の 99.98% の、向き6（右に90度回して見る）のカラーの JPEG（16,384×10,920画素）を出力で
-# 墨消しすると、OCR を用意した後で約2.0GB（元の解像度で読んで向きを直すため。傾きを直すときも同じ）。同じ画像の解析は
-# 約0.4GB、ふつうのページ（架空の記入の4ページの PDF）の解析は約0.5GB。上限は、出力の約1.5倍。コミットは、物理
-# メモリに載った分に、確保しただけで使っていない分を足したもので、その差は測っていない（Windows の試験用の仮想マシンの
-# 画面の操作の確認の A9 で、同じ画像のコミットの最大を測る）。Linux のデータの領域（VmData）はスレッドのスタックの予約も
-# 数え、論理 CPU の数で増えるが、Windows のスタックは使った分だけをコミットするので、論理 CPU の多い PC でも、上限に
-# 近づく量は小さい見込み（推測）。上限を超えたページは、処理できないページになる
-ANALYSIS_MEMORY_LIMIT = 3 * 1024**3
+# 解析のプロセス1つが確保できるメモリの上限の最大（バイト）。上限は、PC の物理メモリの半分と、この値の小さいほうにする
+# （analysis_memory_limit）。ジョブの上限は、プロセスがコミットしたメモリで数える。上限を超えた処理は、メモリを確保
+# できずに失敗する。
+# - 画素の数が上限（imaging.MAX_PIXELS）の 99.98% の、向き6（右に90度回して見る）のカラーの JPEG（16,384×10,920画素）を
+#   出力で墨消しすると、Windows の試験用の仮想マシンで、コミットの最大は約 2,239MB だった。出力では、元の解像度で
+#   読んで向きを直すため、解析のプロセスが最も多くメモリを使う。傾きを直すときも同じ。
+# - 開発の環境（Linux・論理 CPU 8）で測った物理メモリの最大（VmHWM）は、同じ画像の出力で約2.0GB、同じ画像の解析で
+#   約0.4GB、ふつうのページ（架空の記入の4ページの PDF）の解析で約0.5GB だった。
+# - 最大の 3GB は、上の出力のコミットの約1.3倍である。
+# - 物理メモリの半分までにするのは、物理メモリの少ない PC で、細工した PDF の解析のプロセスが上限まで確保したときに、
+#   PC 全体の空きメモリを残すため。物理メモリが 4GB の仮想マシンで、解析のプロセスが 3GB まで確保したとき、PC 全体の
+#   空きメモリは最小で 6MB になった。
+# - そのため、物理メモリが 6GB 未満の PC では、上の画像の出力は、上限に届いて失敗する。
+# - Linux のデータの領域（VmData）はスレッドのスタックの予約も数え、論理 CPU の数で増える。Windows のスタックは使った
+#   分だけをコミットするので、論理 CPU の多い PC でも、上限に近づく量は小さい見込み（推測）。
+ANALYSIS_MEMORY_MAX = 3 * 1024**3
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9  # SetInformationJobObject の情報の種類
 
 
@@ -99,14 +105,30 @@ def enter() -> str:
     return reason
 
 
-def limit_memory(limit: int = ANALYSIS_MEMORY_LIMIT) -> str:
-    """このプロセス（解析のプロセス）を、確保できるメモリを limit バイトに限るジョブに入れる。入れたら空を、入れられ
-    なければ理由を返す"""
+def analysis_memory_limit() -> int:
+    """解析のプロセス1つが確保できるメモリの上限（バイト）。PC の物理メモリの半分と ANALYSIS_MEMORY_MAX の小さいほう。
+    物理メモリを読めないときは、ANALYSIS_MEMORY_MAX にする"""
+    try:
+        import psutil
+
+        total = psutil.virtual_memory().total
+    except Exception:  # noqa: BLE001  物理メモリを読めなくても、解析のプロセスは立ち上げる
+        return ANALYSIS_MEMORY_MAX
+    if total <= 0:
+        return ANALYSIS_MEMORY_MAX
+    return min(total // 2, ANALYSIS_MEMORY_MAX)
+
+
+def limit_memory(limit: int | None = None) -> str:
+    """このプロセス（解析のプロセス）を、確保できるメモリを limit バイトに限るジョブに入れる。limit がなければ、
+    analysis_memory_limit の上限にする。入れたら空を、入れられなければ理由を返す"""
     global _memory_job
     if _memory_job is not None:
         return ""
     if sys.platform != "win32":
         return "not Windows; a job object is not used"
+    if limit is None:
+        limit = analysis_memory_limit()
     job, reason = _new_job(_kernel32(), JOB_OBJECT_LIMIT_PROCESS_MEMORY, limit)
     _memory_job = job
     return reason

@@ -8,12 +8,14 @@ import dataclasses
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
 from . import align, formcheck, forms, imaging, ocr, orientation, variants
 from .boxes import Box, Source
 from .formstore import UNKNOWN, Field, FormSpec, spec_key
+from .notes import Note
 
 
 @dataclass(eq=False)
@@ -26,9 +28,9 @@ class PageResult:
     boxes: list[Box]
     # 判別した様式の名前（forms.Located）。どの様式にも決まらなければ formstore.UNKNOWN（様式不明）
     form: str
-    # 画面で確かめてほしいこと（様式不明、類似した様式を決められない、枠の線、写真のほかの用紙など）。
-    # 空なら、様式どおりに墨消しできる
-    note: str = ""
+    # 画面で確かめてほしいこと（様式不明、類似した様式を決められない、枠の線、写真のほかの用紙など）。種類と値で持ち、
+    # 画面が表示するときに文にする（wording.note_text）。空なら、様式どおりに墨消しできる
+    notes: tuple[Note, ...] = ()
     engine: ocr.Engine = ocr.Engine.RAPIDOCR  # 題名を読んだ OCR
     # 墨消しする範囲を使った様式（forms.Located。作業ログの「使った様式」に書く）
     used: tuple[FormSpec, ...] = ()
@@ -104,22 +106,61 @@ def analyze(
     may_stay = quarter_turns is None or quarter_turns % 4 == 0
     upright_skew = _Background(imaging.estimate_skew, gray) if may_stay else None
     features = align.page_features(gray) if may_stay else None
-    hint = None  # 向きを決めるときに位置合わせが成り立った様式（範囲を求めるときに先に試す）
-    hint_found = None  # hint の (変換, 点)（作業画像が gray と同じときだけ、範囲を求めるときに使い回す）
-    group = ()  # hint と同じ用紙の部分に成り立った様式と点（2つ以上なら題名で決める）
-    no_form = False  # 向きを決めるときに、どの様式とも位置合わせが成り立たなかった
+    up = _upright(gray, quarter_turns, formset, features)
+    skew, work = _corrected(gray, up.quarter_turns, upright_skew)
+    # 回さず、傾きも直さない（imaging.correct が回さない）ページは、作業画像が gray と同じ画素なので、向きを決める
+    # ときの特徴点と位置合わせを使い回す
+    same = up.quarter_turns % 4 == 0 and abs(skew) < imaging.SKEW_MIN_DEG
+    loc = _located(
+        work,
+        engine,
+        formset,
+        up,
+        features if same else None,
+        up.hint_found if same else None,
+    )
+    return _page_result(loc, up, skew, work, engine, page.dpi)
+
+
+class _Upright(NamedTuple):
+    """ページの向き（_upright の結果）"""
+
+    quarter_turns: int  # 反時計回りの90度回転の回数
+    confident: bool  # 向きに自信があるか
+    hint: (
+        FormSpec | None
+    )  # 向きを決めるときに位置合わせが成り立った様式（範囲を求めるときに先に試す）
+    hint_found: (
+        tuple | None
+    )  # hint の (変換, 点)（作業画像が gray と同じときだけ、範囲を求めるときに使い回す）
+    group: tuple  # hint と同じ用紙の部分に成り立った様式と点（2つ以上なら題名で決める）
+    no_form: bool  # 向きを決めるときに、どの様式とも位置合わせが成り立たなかった
+
+
+def _upright(
+    gray: np.ndarray,
+    quarter_turns: int | None,
+    formset: Sequence[FormSpec],
+    features: tuple | None,
+) -> _Upright:
+    """ページの向きを決める。quarter_turns を指定すれば、その回転を使う（画面で回転を指定した）。見本と位置合わせ
+    できたページは、その変換から向きを決め、OCR で向きを判定しない。できなければ OCR で判定する"""
     if quarter_turns is not None:  # 画面で回転を指定した
-        confident = True
-    elif (found := align.upright_group(gray, formset, features)) is not None:
-        # 見本と位置合わせできたページは、その変換から向きを決め、OCR で向きを判定しない
-        quarter_turns, best, group = found
-        hint, hint_found, confident = best[0].spec, best[1:], True
-    else:
-        no_form = True
-        o = orientation.detect(gray)
-        confident = o.confident
-        # 自信がないときは回さずに、画面で確かめてもらう
-        quarter_turns = o.quarter_turns if confident else 0
+        return _Upright(quarter_turns, True, None, None, (), False)
+    if (found := align.upright_group(gray, formset, features)) is not None:
+        turns, best, group = found
+        return _Upright(turns, True, best[0].spec, best[1:], group, False)
+    o = orientation.detect(gray)
+    # 自信がないときは回さずに、画面で確かめてもらう
+    return _Upright(
+        o.quarter_turns if o.confident else 0, o.confident, None, None, (), True
+    )
+
+
+def _corrected(
+    gray: np.ndarray, quarter_turns: int, upright_skew: _Background | None
+) -> tuple[float, np.ndarray]:
+    """回して傾きを直した作業画像と、その傾き。回さないページは、別のスレッドで求めておいた傾き（upright_skew）を使う"""
     turned = imaging.correct(gray, quarter_turns, 0)
     skew = (
         upright_skew.result()
@@ -127,45 +168,61 @@ def analyze(
         else imaging.estimate_skew(turned)
     )
     work = imaging.correct(turned, 0, skew)  # work_image と同じ手順
-    # 回さず、傾きも直さない（imaging.correct が回さない）ページは、作業画像が gray と同じ画素なので、向きを決める
-    # ときの特徴点と位置合わせを使い回す
-    same = quarter_turns % 4 == 0 and abs(skew) < imaging.SKEW_MIN_DEG
-    if no_form:
+    return skew, work
+
+
+def _located(
+    work: np.ndarray,
+    engine: ocr.Engine,
+    formset: Sequence[FormSpec],
+    up: _Upright,
+    features: tuple | None,
+    hint_found: tuple | None,
+) -> forms.Located:
+    """作業画像の様式を判別し、範囲を置く。features と hint_found は、作業画像が向きを決めた画像と同じ画素のときだけ
+    渡す（使い回す）"""
+    if up.no_form:
         # 回して傾きを直した画像で全部の様式と位置合わせし直しても、特徴点（ORB）は回転によらないので、ほとんどの場合は
         # 向きを決めるときと同じく成り立たないと見込む（回した画像では見つかる特徴点が少し変わるので、成り立つかどうかの
         # 境目の様式では成り立つこともあり得る）。位置合わせし直さずに様式不明にする
         loc = forms.unknown()
     else:
         loc = forms.locate(
-            work,
-            engine,
-            formset,
-            hint,
-            group,
-            features if same else None,
-            hint_found if same else None,
+            work, engine, formset, up.hint, up.group, features, hint_found
         )
     if loc.form == UNKNOWN and formset:
         # 見本と位置合わせできないページは、様式のバリエーション（行の高さ・列の幅の違う申告書）かを、罫線の並びで調べる
-        variant, below = variants.judge(work, formset, features if same else None)
+        variant, below = variants.judge(work, formset, features)
         if variant is not None:
             loc = forms.from_variant(variant)
         elif below is not None:
             loc = forms.below_limit(loc, below)
     else:
         loc = _by_lines(loc, work)
+    return loc
+
+
+def _page_result(
+    loc: forms.Located,
+    up: _Upright,
+    skew: float,
+    work: np.ndarray,
+    engine: ocr.Engine,
+    dpi: float | None,
+) -> PageResult:
+    """解析の結果：範囲は、判別した様式の欄を自動の範囲にしたもの"""
     boxes = [
         Box(f.x, f.y, f.w, f.h, f.name, Source.AUTO, corners=f.corners)
         for f in loc.fields
     ]
     return PageResult(
-        quarter_turns=quarter_turns,
+        quarter_turns=up.quarter_turns,
         skew=skew,
-        orientation_confident=confident,
+        orientation_confident=up.confident,
         work=work,
         boxes=boxes,
         form=loc.form,
-        note=loc.note,
+        notes=loc.notes,
         engine=engine,
         used=loc.used,
         unframed=loc.unframed,
@@ -175,7 +232,7 @@ def analyze(
         variant=loc.variant,
         line_match=loc.line_match,
         line_below=loc.line_below,
-        dpi=page.dpi,
+        dpi=dpi,
     )
 
 
@@ -193,7 +250,7 @@ def _by_lines(loc: forms.Located, work: np.ndarray) -> forms.Located:
     残るため。試すのは、次のすべてに合うページ。
     - 位置合わせできた用紙が1枚で、用紙についての注記がない（罫線の対応は、ページ全体を1枚の表として読む。類似した
       様式を題名で決められないページは、様式が決まっていない）。注記が、様式を判別できない用紙も写っていること
-      （forms.OTHER_PAPER_NOTE）だけのページは試す（行の高さ・列の幅が見本と違う用紙では、位置合わせの変換で移した
+      （notes.NoteKind.OTHER_PAPER）だけのページは試す（行の高さ・列の幅が見本と違う用紙では、位置合わせの変換で移した
       見本の四隅がページの一部しか覆わず、残りをほかの用紙とみて、この注記が付くことがある。置き換えたときは、見本の
       用紙の四隅を罫線の対応で移した四角の外を調べ直し、印字のある用紙が写っていればこの注記を残し、写っていなければ
       外す。罫線のほとんどない別の用紙（カードの写しなど）は罫線の対応に効かないので、置き換えても、その用紙は
@@ -216,42 +273,69 @@ def _by_lines(loc: forms.Located, work: np.ndarray) -> forms.Located:
     if not variants.usable(spec):
         return loc
     if loc.unframed:
-        if formcheck.distorted(work):
-            return loc
-        lines = variants.page_model(work)
-        if lines is None:
-            return loc
-        variant = variants.relocate(work, spec, lines)
-        if variant is None or len(variant.unframed) >= len(loc.unframed):
-            return loc
+        found = _fewer_unframed(loc, work, spec)
     else:
-        if loc.photo:
-            return loc
-        lines = variants.page_model(work)
-        if (
-            lines is None
-            or variants.placed_shift(spec, lines, loc.fields) <= LINES_SHIFT
-        ):
-            return loc
-        if formcheck.distorted(work):
-            return loc
-        variant = variants.relocate(work, spec, lines)
-        if variant is None or variant.unframed:
-            return loc
-        if _edge_shift(variant.fields, loc.fields) <= LINES_SHIFT:
-            return loc
-    other_paper = False
-    if loc.other_paper_only:
-        # 調べる四角は、その用紙自身の余白の印刷まで広げる。写真と判定したページでは広げない（広げる上限の前提の、作業
-        # 画像が用紙の実際の大きさであることが、写真では成り立たないため）
-        plain = variants.page_quad(spec, lines)
-        quad = plain if loc.photo else variants.page_quad(spec, lines, work)
-        other_paper = forms.other_paper_beside(work, quad, plain)
+        found = _off_by_row(loc, work, spec)
+    if found is None:
+        return loc
+    variant, lines = found
+    other_paper = (
+        _other_paper_after(loc, work, spec, lines) if loc.other_paper_only else False
+    )
     return dataclasses.replace(
         forms.from_variant(variant, other_paper),
         points=loc.points,
         similar=loc.similar,
     )
+
+
+def _fewer_unframed(
+    loc: forms.Located, work: np.ndarray, spec: FormSpec
+) -> tuple[variants.Variant, variants.Model] | None:
+    """枠の線が見つからない欄があるページ loc を、罫線の対応で置き直した結果と、読んだ罫線。見つからない欄が減らなければ
+    （歪んで写っている、罫線を読めないときも）None"""
+    if formcheck.distorted(work):
+        return None
+    lines = variants.page_model(work)
+    if lines is None:
+        return None
+    variant = variants.relocate(work, spec, lines)
+    if variant is None or len(variant.unframed) >= len(loc.unframed):
+        return None
+    return variant, lines
+
+
+def _off_by_row(
+    loc: forms.Located, work: np.ndarray, spec: FormSpec
+) -> tuple[variants.Variant, variants.Model] | None:
+    """枠の線がすべて見つかったページ loc の欄が、高さの近い隣の行の線に合っているとみたときに、罫線の対応で置き直した
+    結果と、読んだ罫線。そうでなければ（写真、歪んで写っている、置き直しても線が見つからない欄があるときも）None"""
+    if loc.photo:
+        return None
+    lines = variants.page_model(work)
+    if lines is None or variants.placed_shift(spec, lines, loc.fields) <= LINES_SHIFT:
+        return None
+    if formcheck.distorted(work):
+        return None
+    variant = variants.relocate(work, spec, lines)
+    if variant is None or variant.unframed:
+        return None
+    if _edge_shift(variant.fields, loc.fields) <= LINES_SHIFT:
+        return None
+    return variant, lines
+
+
+def _other_paper_after(
+    loc: forms.Located, work: np.ndarray, spec: FormSpec, lines: variants.Model
+) -> bool:
+    """罫線の対応で置き直したページで、見本の用紙の四隅を罫線の対応で移した四角の外に、印字のある用紙が写っているか
+
+    調べる四角は、その用紙自身の余白の印刷まで広げる。写真と判定したページでは広げない（広げる上限の前提の、作業
+    画像が用紙の実際の大きさであることが、写真では成り立たないため）
+    """
+    plain = variants.page_quad(spec, lines)
+    quad = plain if loc.photo else variants.page_quad(spec, lines, work)
+    return forms.other_paper_beside(work, quad, plain)
 
 
 def _edge_shift(a: Sequence[Field], b: Sequence[Field]) -> float:

@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 import pytest
 import scan
+from conftest import cached_analyze, note_shown
 from PIL import Image
 from scan import GRAY_DPI, page_image, table, written_page
 from userforms import bundled, bundled_forms
@@ -28,6 +29,7 @@ from sumikeshi_studio import (
     variants,
 )
 from sumikeshi_studio.formstore import Line
+from sumikeshi_studio.notes import Note, NoteKind
 
 
 def _loop_align(T, P, fmap, at_t, at_p, scale_t, scale_p, across):
@@ -577,16 +579,12 @@ def test_candidate_below_limit_is_reported(monkeypatch):
 def test_pipeline_keeps_candidate_below_limit(scan):
     """様式不明のままになったページの解析の結果は、罫線の一致度が下限に届かなかった候補の、様式の識別子・版・一致度・
     下限を持つ（作業ログに書く）。バリエーションに決まったページと、見本と位置合わせできたページは持たない"""
-    res = pipeline.analyze(
-        imaging.open_pages(scan("2027bun_09"))[0], formset=bundled_forms()
-    )
+    res = cached_analyze(imaging.open_pages(scan("2027bun_09"))[0])
     assert res.form == forms.UNKNOWN and res.boxes == [] and not res.variant
     below = res.line_below
     assert (below.form_id, below.revision, below.limit) == ("nta-fuyou-r9", 0, 0.65)
     assert 0.4 < min(below.template, below.page) < 0.65
-    res = pipeline.analyze(
-        imaging.open_pages(scan("2026bun_04"))[0], formset=bundled_forms()
-    )
+    res = cached_analyze(imaging.open_pages(scan("2026bun_04"))[0])
     assert res.form == forms.HOKEN and res.line_below is None
 
 
@@ -857,7 +855,7 @@ def test_pipeline_places_ranges_on_unknown_variant_page(tmp_path, monkeypatch):
     assert res.quarter_turns == 0 and res.orientation_confident
     assert res.variant and res.form == hoken.name and res.used == (hoken,)
     assert (
-        res.note
+        note_shown(res)
         == f"『{hoken.name}』のバリエーションのため、範囲がずれているおそれがあります"
     )
     template, page = res.line_match  # 見本の側の割合, ページの側の割合
@@ -885,7 +883,7 @@ def test_aligned_page_with_changed_rows_is_placed_by_lines(monkeypatch):
     fuyou = bundled("nta-fuyou-r9")
     assert res.variant and res.form == fuyou.name and res.used == (fuyou,)
     assert (
-        res.note
+        note_shown(res)
         == f"『{fuyou.name}』のバリエーションのため、範囲がずれているおそれがあります"
     )
     (points,) = res.points
@@ -906,7 +904,7 @@ def _located(**changes) -> forms.Located:
     base = forms.Located(
         form=spec.name,
         fields=fields,
-        note="要確認",
+        notes=(Note(NoteKind.FIELDS, names=(fields[0].name, fields[1].name)),),
         used=(spec,),
         unframed=(fields[0].name, fields[1].name),
         points=(500,),
@@ -1059,9 +1057,12 @@ def test_replaced_page_keeps_note_only_when_other_paper_is_beside(
         "『扶養控除等申告書』のバリエーションのため、範囲がずれているおそれがあります"
     )
     if other:
-        assert got.note == f"{forms.OTHER_PAPER_NOTE}。{variant_note}"
+        assert (
+            note_shown(got)
+            == f"様式を判別できない用紙も写っていて、その用紙は墨消ししていません。{variant_note}"
+        )
     else:
-        assert got.note == variant_note
+        assert note_shown(got) == variant_note
     assert got.paper_notes == got.other_paper_only == other
 
 
@@ -1088,7 +1089,9 @@ def test_photo_page_checks_other_paper_without_widening(monkeypatch):
     loc = _located(paper_notes=True, other_paper_only=True, photo=True)
     got = pipeline._by_lines(loc, work)
     assert got.variant and asked == [(plain, plain)]
-    assert got.note.startswith(forms.OTHER_PAPER_NOTE)
+    assert note_shown(got).startswith(
+        "様式を判別できない用紙も写っていて、その用紙は墨消ししていません"
+    )
 
 
 def _form_with_margin_print(side_print=None, beside=None, gap=40):
@@ -1219,7 +1222,7 @@ def test_replaced_page_without_note_does_not_look_for_other_paper(monkeypatch):
     monkeypatch.setattr(forms, "other_paper_beside", fail)
     got = pipeline._by_lines(_located(), np.zeros((10, 10), np.uint8))
     assert got.variant and not got.paper_notes
-    assert "様式を判別できない" not in got.note
+    assert "様式を判別できない" not in note_shown(got)
 
 
 def _moved_variant(by: float, unframed: int = 0) -> variants.Variant:
@@ -1326,33 +1329,29 @@ def test_page_with_all_frames_is_replaced_only_when_lines_disagree(
     assert asked == asked_want
     if replaced:
         assert got.variant and got.fields == list(placed.fields)
-        assert got.points == loc.points and got.note.startswith("『")
+        assert got.points == loc.points and note_shown(got).startswith("『")
     else:
         assert got is loc
+
+
+SIMILAR = Note(NoteKind.SIMILAR_FORMS, names=("甲", "乙"))
+OTHER = Note(NoteKind.OTHER_PAPER)
 
 
 @pytest.mark.parametrize(
     ("notes", "papers", "want"),
     [
-        ([(forms.PaperNote.OTHER_PAPER, "別の文")], 1, True),
-        # 文が様式を判別できない用紙の注記と同じでも、種類が違えば試さない
-        ([(forms.PaperNote.SIMILAR, forms.OTHER_PAPER_NOTE)], 1, False),
-        (
-            [
-                (forms.PaperNote.SIMILAR, "類似した様式"),
-                (forms.PaperNote.OTHER_PAPER, forms.OTHER_PAPER_NOTE),
-            ],
-            1,
-            False,
-        ),
-        ([(forms.PaperNote.OTHER_PAPER, forms.OTHER_PAPER_NOTE)], 2, False),
+        ([OTHER], 1, True),
+        ([SIMILAR], 1, False),
+        ([SIMILAR, OTHER], 1, False),
+        ([OTHER], 2, False),
         ([], 1, False),
     ],
 )
 def test_other_paper_only_is_decided_by_kind_of_note(monkeypatch, notes, papers, want):
-    """置き直しを試すか（other_paper_only）は、用紙についての注記の文でなく種類で決める：位置合わせできた用紙が1枚で、
-    注記が、様式を判別できない用紙も写っていること（PaperNote.OTHER_PAPER）の1つだけ。注記の文は、種類の順に
-    そのまま続ける"""
+    """置き直しを試すか（other_paper_only）は、用紙についての注記の種類で決める：位置合わせできた用紙が1枚で、
+    注記が、様式を判別できない用紙も写っていること（NoteKind.OTHER_PAPER）の1つだけ。用紙についての注記は、
+    その順のまま結果の注記にする"""
     spec = bundled("nta-fuyou-r9")
     paper = forms._Paper(align.templates([spec])[0], np.eye(3), 500)
     monkeypatch.setattr(forms, "_first_paper", lambda *args: (object(), []))
@@ -1366,7 +1365,7 @@ def test_other_paper_only_is_decided_by_kind_of_note(monkeypatch, notes, papers,
     )
     loc = forms.locate(np.zeros((10, 10), np.uint8), None, [spec], features=())
     assert loc.other_paper_only == want and loc.paper_notes == bool(notes)
-    assert loc.note == "。".join(text for _, text in notes)
+    assert loc.notes == tuple(notes)
 
 
 def band_stretched(
@@ -1426,13 +1425,15 @@ def test_field_fitted_to_lines_of_next_row_is_placed_by_lines(reference, monkeyp
 
     res, worst, left, total = analyzed()
     assert res.form == bundled(form_id).name and res.variant and len(res.points) == 1
-    assert res.note.startswith(f"『{bundled(form_id).name}』のバリエーションのため")
+    assert note_shown(res).startswith(
+        f"『{bundled(form_id).name}』のバリエーションのため"
+    )
     assert res.unframed == () and worst <= 2
     assert total > 10000 and left == 0
     # 比べない形（線がすべて見つかったページは、そのまま）では、要確認なしで番号が外に出る
     monkeypatch.setattr(pipeline, "LINES_SHIFT", 1000.0)
     res, worst, left, _ = analyzed()
-    assert not res.variant and res.note == "" and res.unframed == ()
+    assert not res.variant and note_shown(res) == "" and res.unframed == ()
     assert worst > 60 and left > 1500
 
 
@@ -1457,16 +1458,16 @@ def test_page_with_false_other_paper_note_is_placed_by_lines(reference, monkeypa
     res = pipeline.analyze(page, formset=bundled_forms())
     (loc,) = seen
     assert loc.paper_notes and loc.other_paper_only and len(loc.points) == 1
-    assert loc.note.startswith(
+    assert note_shown(loc).startswith(
         "様式を判別できない用紙も写っていて、その用紙は墨消ししていません"
     )
     assert max(abs(f.y - t[1]) for f, t in zip(loc.fields, truth)) > 200
     fuyou = bundled(form_id)
     assert res.variant and res.points == loc.points
-    assert res.note.startswith(
+    assert note_shown(res).startswith(
         f"『{fuyou.name}』のバリエーションのため、範囲がずれているおそれがあります"
     )
-    assert "様式を判別できない用紙" not in res.note
+    assert "様式を判別できない用紙" not in note_shown(res)
     errors = [
         max(abs(a - b) for a, b in zip(b.rect(), t))
         for b, t in zip(res.boxes, truth, strict=True)
@@ -1530,8 +1531,8 @@ def test_replaced_page_keeps_note_of_other_paper_without_lines(
     res = pipeline.analyze(page, formset=bundled_forms())
     (loc,) = seen
     assert loc.other_paper_only and len(loc.points) == 1
-    assert res.variant and res.note == (
-        f"{forms.OTHER_PAPER_NOTE}。『{bundled(form_id).name}』のバリエーションのため、"
+    assert res.variant and note_shown(res) == (
+        f"様式を判別できない用紙も写っていて、その用紙は墨消ししていません。『{bundled(form_id).name}』のバリエーションのため、"
         "範囲がずれているおそれがあります"
     )
     truth = [(b.x, moved(b.y), b.w, moved(b.y + b.h) - moved(b.y)) for b in boxes]
@@ -1585,7 +1586,9 @@ def test_replaced_page_keeps_note_of_card_overlapping_its_margin(reference, over
         formset=bundled_forms(),
     )
     assert res.variant
-    assert res.note.startswith(forms.OTHER_PAPER_NOTE)
+    assert note_shown(res).startswith(
+        "様式を判別できない用紙も写っていて、その用紙は墨消ししていません"
+    )
 
 
 @pytest.mark.parametrize("overlap", [150, 200, 250])
@@ -1622,11 +1625,11 @@ def test_variant_page_names_fields_with_entries_crossing_lines(
     head = f"『{spec.name}』のバリエーションのため、範囲がずれているおそれがあります"
     if crossing:
         assert loc.crossed == v.crossed
-        assert loc.note == (
+        assert note_shown(loc) == (
             head + "。すべての欄の範囲が、欄に合っていないおそれがあります"
         )
     else:
-        assert loc.crossed == () and loc.note == head
+        assert loc.crossed == () and note_shown(loc) == head
 
 
 def test_real_other_paper_keeps_its_note(monkeypatch):
@@ -1650,7 +1653,7 @@ def test_real_other_paper_keeps_its_note(monkeypatch):
     res = pipeline.analyze(page, formset=bundled_forms())
     assert tried == [None]
     assert res.form == spec.name and not res.variant
-    assert res.note.startswith(
+    assert note_shown(res).startswith(
         "様式を判別できない用紙も写っていて、その用紙は墨消ししていません"
     )
     assert f.name in res.unframed
@@ -1675,7 +1678,9 @@ def test_aligned_scan_without_lines_is_not_replaced(scan, monkeypatch):
     (placed,) = tried
     assert placed is not None and len(placed.unframed) == len(res.unframed) == 4
     assert res.form == forms.KIHAI and not res.variant and res.line_match is None
-    assert res.note == forms.field_note(res.unframed, [b.kind for b in res.boxes])
+    # 枠の線が見つからない欄は、ページの全部の欄
+    assert sorted(res.unframed) == sorted(b.kind for b in res.boxes)
+    assert note_shown(res) == "すべての欄の範囲が、欄に合っていないおそれがあります"
 
 
 def test_pipeline_records_first_stage_points(scan, monkeypatch):
@@ -1692,7 +1697,5 @@ def test_pipeline_records_first_stage_points(scan, monkeypatch):
 
 def test_unknown_page_stays_unknown(scan):
     """どの見本にも似ていない用紙（従たる給与の申告書）は、罫線を調べても様式不明のまま"""
-    res = pipeline.analyze(
-        imaging.open_pages(scan("2026bun_08"))[0], formset=bundled_forms()
-    )
+    res = cached_analyze(imaging.open_pages(scan("2026bun_08"))[0])
     assert res.form == forms.UNKNOWN and not res.variant and res.boxes == []

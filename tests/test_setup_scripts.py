@@ -4,7 +4,8 @@
 
 Windows PowerShell 5.1 はこの環境で動かせないので、スクリプトの文を読んで確かめる。動き（Windows の PowerShell で日本語・英語が
 出ること、設定のファイルの言語を読むこと）は、配布用パッケージで、Windows の PC で確かめる。
-設定のファイルの読み方は、スクリプトに書いた正規表現を取り出し、QSettings に書かせた .ini の実物に当てて確かめる。
+前のバージョンの設定のファイル（.ini）の読み方は、スクリプトに書いた正規表現を取り出し、QSettings に書かせた .ini の実物に当てて
+確かめる。設定のファイル（settings.json）を先に読むことは、test_install_scripts で、pwsh で動かして確かめる。
 """
 
 import re
@@ -91,7 +92,7 @@ def test_setup_chooses_language_like_the_tool():
     ]
     places = [text.index(s) for s in order]
     assert places == sorted(places)
-    assert 'Join-Path $env:APPDATA "SumikeshiStudio\\SumikeshiStudio.ini"' in text
+    assert '$Dir = Join-Path $env:APPDATA "SumikeshiStudio"' in text
     assert text.index("function Msg(") < text.index("(Msg ")
 
 
@@ -160,17 +161,14 @@ def test_setup_reads_language_written_by_tool(tmp_path):
     from sumikeshi_studio import i18n, prefs
 
     text = read(SETUP)
-    QtCore.QSettings.setPath(
-        QtCore.QSettings.Format.IniFormat,
-        QtCore.QSettings.Scope.UserScope,
-        str(tmp_path),
+    s = QtCore.QSettings(
+        str(tmp_path / prefs.INI_NAME), QtCore.QSettings.Format.IniFormat
     )
-    s = prefs.settings()
     s.setValue(prefs.FORMS_FOLDER_KEY, "\\\\server\\共有\\様式 フォルダ")
     s.setValue(prefs.FORMS_OFF_KEY, ["u-1", "x-hoken"])
-    s.setValue("windows/forms_window", QtCore.QByteArray(b"\x01\xd9\xd0"))
+    s.setValue(prefs.FORMS_WINDOW_GEOMETRY_KEY, QtCore.QByteArray(b"\x01\xd9\xd0"))
     for lang in (i18n.EN, i18n.JA):
-        prefs.save_language(lang)
+        s.setValue(prefs.LANGUAGE_KEY, lang)
         s.sync()
         ini = Path(s.fileName()).read_text("utf-8")
         assert "[ui]" in ini

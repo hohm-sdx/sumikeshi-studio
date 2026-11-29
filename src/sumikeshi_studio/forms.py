@@ -24,16 +24,14 @@
 """
 
 import math
-import traceback
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
-from enum import Enum, auto
 from typing import NamedTuple
 
 import cv2
 import numpy as np
 
-from . import align, bend, frames, i18n, ocr, paper, rowshift, titles, variants
+from . import align, bend, crashlog, frames, ocr, paper, rowshift, titles, variants
 from .formstore import (
     TEMPLATE_SCALE,
     UNKNOWN,
@@ -41,6 +39,7 @@ from .formstore import (
     FormSpec,
     frame_pairs,
 )
+from .notes import Note, NoteKind
 
 # 位置合わせできた帳票が作業画像のこの割合より狭いときは、ほかの用紙が写っていないかを調べる。
 # スキャンでは帳票が画像のほぼ全体を占め、ふつうは調べない（傾きを直して画像が広がると調べるが、
@@ -53,11 +52,6 @@ MAX_FORMS = 4  # 1ページで位置合わせする帳票の数の上限
 FUYOU = "扶養控除等申告書"
 HOKEN = "保険料控除申告書"
 KIHAI = "基・配・特・所の申告書"
-# どの様式とも位置合わせできなかったページの「⚠要確認」の文
-UNKNOWN_NOTE = "様式を判別できず、墨消ししていません"
-# バリエーション（variants）として範囲を置いたページの「⚠要確認」の文。確かでない欄があっても名前は挙げない（罫線の
-# 対応で置いた範囲は、どれもずれているおそれがあるため）
-VARIANT_NOTE = "『{name}』のバリエーションのため、範囲がずれているおそれがあります"
 
 
 class BelowLimit(NamedTuple):
@@ -77,7 +71,9 @@ class Located:
     # 判別した様式の名前（バリエーションは、罫線の並びで決めた見本の様式の名前）。どの様式にも決まらなければ UNKNOWN
     form: str
     fields: list[Field]  # 墨消しする範囲
-    note: str = ""  # 画面で確かめてほしいこと。空なら、様式どおりに墨消しできる
+    notes: tuple[
+        Note, ...
+    ] = ()  # 画面で確かめてほしいこと。空なら、様式どおりに墨消しできる
     # 範囲を使った様式（見本との位置合わせが成り立った様式か、バリエーションと決めた見本の様式）
     used: tuple[FormSpec, ...] = ()
     # 印刷された枠の線が見つからない辺がある範囲の名前（見つからない辺は、見本の位置を移したまま。曲がりの補正を
@@ -93,7 +89,7 @@ class Located:
     points: tuple[int, ...] = ()
     # 用紙についての注記（類似した様式を題名で決められない、帳票が2枚以上写っている、ほかの用紙が写っている）がある
     paper_notes: bool = False
-    # 用紙についての注記が、様式を判別できない用紙も写っていること（OTHER_PAPER_NOTE）の1つだけ。
+    # 用紙についての注記が、様式を判別できない用紙も写っていること（NoteKind.OTHER_PAPER）の1つだけ。
     # 行の高さ・列の幅が見本と違う用紙では、位置合わせの変換で移した見本の四隅がページの一部しか覆わず、残りを
     # ほかの用紙とみて、この注記が付くことがある
     other_paper_only: bool = False
@@ -109,7 +105,7 @@ class Located:
 
 def unknown() -> Located:
     """どの様式とも位置合わせできなかったページの結果（様式不明。範囲はなく、「⚠要確認」を付ける）"""
-    return Located(form=UNKNOWN, fields=[], note=i18n.tr(UNKNOWN_NOTE))
+    return Located(form=UNKNOWN, fields=[], notes=(Note(NoteKind.UNKNOWN_FORM),))
 
 
 def locate(
@@ -147,7 +143,7 @@ def locate(
     欄は、四隅にしても付ける（左右の辺を線で確かめていないため）。
     欄の周りの見本の印刷が、置いた位置より縦に半行以上離れた位置でよく合う範囲（隣の行に置かれている見込みが高い。
     rowshift）も、名前を入れて「⚠要確認」とする（範囲は変えない）。これらの範囲の名前は、範囲が欄に合っていない
-    おそれのある欄として、1つの文に重ねずに挙げる（field_note）。
+    おそれのある欄として、1つの注記に重ねずに挙げる（field_note）。
     墨消しを自動で広げることはしない。
 
     hint は、向きを決めるときに位置合わせが成り立った様式（align.upright_group）。先に試し、成り立てば、ほかの様式とは
@@ -166,21 +162,19 @@ def locate(
     if best is None:
         return unknown()
     papers, similar, notes = _papers(gray, engine, tpls, features, best, candidates)
-    kinds = [kind for kind, _ in notes]
+    kinds = [note.kind for note in notes]
     placed = _placed(gray, papers)
-    texts = [text for _, text in notes] + _field_notes(placed)
     return Located(
         form=papers[0].tpl.name,
         fields=placed.fields,
-        # 注記は句点のない文なので、句点（英語は「. 」）でつなぐ
-        note=i18n.tr("。", context="注記の区切り").join(texts),
+        notes=(*notes, *_field_notes(placed)),
         used=tuple(dict.fromkeys(p.tpl.spec for p in papers)),
         unframed=tuple(dict.fromkeys(placed.unframed)),
         crossed=tuple(dict.fromkeys(placed.crossed)),
         similar=similar,
         points=tuple(p.points for p in papers),
         paper_notes=bool(kinds),
-        other_paper_only=len(papers) == 1 and kinds == [PaperNote.OTHER_PAPER],
+        other_paper_only=len(papers) == 1 and kinds == [NoteKind.OTHER_PAPER],
         photo=placed.photo,
     )
 
@@ -206,18 +200,6 @@ class _Placed(NamedTuple):
     tilted: list[str]  # 線が傾いて辺より外に出る範囲
     shifted: list[str]  # 隣の行に置かれている見込みの高い範囲（rowshift）
     photo: bool  # 写真と判定したページ
-
-
-OTHER_PAPER_NOTE = "様式を判別できない用紙も写っていて、その用紙は墨消ししていません"
-
-
-class PaperNote(Enum):
-    """用紙についての注記の種類。置き直しを試すかは、文でなく種類で決める（文は翻訳され、数を入れることもあるため）"""
-
-    SIMILAR = auto()  # 類似した様式を題名で決められない
-    MANY = auto()  # 用紙が多く、MAX_FORMS 枚を超える分は墨消ししていない
-    OTHER_PAPER = auto()  # 様式を判別できない用紙も写っている（OTHER_PAPER_NOTE）
-    PAPERS = auto()  # 帳票が2枚以上写っている
 
 
 class _Paper(NamedTuple):
@@ -270,29 +252,20 @@ def _papers(
     features: tuple,
     best: tuple,
     candidates: list[tuple],
-) -> tuple[list[_Paper], tuple[FormSpec, ...], list[tuple[PaperNote, str]]]:
-    """ページに写った用紙（1枚目と、その外に写ったほかの用紙）と、1枚目の類似した様式と、用紙についての注記
-    [(種類, 文)]"""
+) -> tuple[list[_Paper], tuple[FormSpec, ...], list[Note]]:
+    """ページに写った用紙（1枚目と、その外に写ったほかの用紙）と、1枚目の類似した様式と、用紙についての注記"""
     # 同じ用紙の部分に2つ以上の様式が成り立てば、題名で決める
     best, similar_note, similar = titles.choose(gray, features, candidates, engine)
     # 類似した様式がなければ、年分の違う帳票もその様式に決まる（扶養控除等申告書の令和7・8・9年分の公開様式は、
     # 個人番号欄の位置が同じで、令和7・8年分も令和9年分の見本と位置合わせが成り立つ）
     papers = [_paper(best, features)]
     quads = [align.page_quad(papers[0].tpl, papers[0].H)]
-    notes = [(PaperNote.SIMILAR, similar_note)] if similar_note else []
+    notes = [similar_note] if similar_note else []
     if align.quad_area(quads[0]) < COVER_FULL * gray.size:
         while paper.other_paper(gray, quads):
             if len(papers) >= MAX_FORMS:
-                # 残りの用紙は位置合わせしていないので、様式を判別できない用紙（OTHER_PAPER_NOTE）とは言えない
-                notes.append(
-                    (
-                        PaperNote.MANY,
-                        i18n.tr(
-                            "用紙が多いため、{count}枚を超える分は墨消ししていません",
-                            count=MAX_FORMS,
-                        ),
-                    )
-                )
+                # 残りの用紙は位置合わせしていないので、様式を判別できない用紙（NoteKind.OTHER_PAPER）とは言えない
+                notes.append(Note(NoteKind.MANY_PAPERS, count=MAX_FORMS))
                 break
             more = None
             outside = paper.features_outside(features, quads, gray.shape)
@@ -302,24 +275,14 @@ def _papers(
                 chosen, more_note, _ = titles.choose(gray, outside, group_more, engine)
                 more = _paper(chosen, outside)
                 if more_note:
-                    notes.append((PaperNote.SIMILAR, more_note))
+                    notes.append(more_note)
             if more is None:
-                notes.append((PaperNote.OTHER_PAPER, i18n.tr(OTHER_PAPER_NOTE)))
+                notes.append(Note(NoteKind.OTHER_PAPER))
                 break
             papers.append(more)
             quads.append(align.page_quad(more.tpl, more.H))
     if len(papers) > 1:
-        notes.insert(
-            0,
-            (
-                PaperNote.PAPERS,
-                i18n.tr(
-                    "帳票が{count}枚写っています（{names}）",
-                    count=len(papers),
-                    names=i18n.join(p.tpl.name for p in papers),
-                ),
-            ),
-        )
+        notes.insert(0, Note(NoteKind.PAPERS, names=tuple(p.tpl.name for p in papers)))
     return papers, similar, notes
 
 
@@ -333,9 +296,9 @@ def _placed(gray: np.ndarray, papers: Sequence[_Paper]) -> _Placed:
             pairs = frame_pairs(f)
             try:
                 result = framed(gray, f, H, pairs, t.image, on_page=on_page)
-            except Exception:  # noqa: BLE001  1つの欄の失敗で、ページ全体を失敗にしない
+            except Exception as e:  # noqa: BLE001  1つの欄の失敗で、ページ全体を失敗にしない
                 # 移した位置のまま墨消しし、「枠の線を見つけられませんでした」の要確認にする
-                traceback.print_exc()
+                crashlog.report_unexpected(e)
                 result = _unframed(f, H, pairs)
             done.append(result)
         done = _unbent(gray, t, H, done, on_page)
@@ -353,8 +316,8 @@ def _placed(gray: np.ndarray, papers: Sequence[_Paper]) -> _Placed:
                 tilted.append(got.field.name)
         try:
             shifted += rowshift.shifted(gray, t, H, [got.field for got in done])
-        except Exception:  # noqa: BLE001  調べられなくても、置いた範囲はそのまま使える
-            traceback.print_exc()
+        except Exception as e:  # noqa: BLE001  調べられなくても、置いた範囲はそのまま使える
+            crashlog.report_unexpected(e)
     return _Placed(fields, unframed, crossed, frameless, tilted, shifted, not on_page)
 
 
@@ -363,8 +326,8 @@ def _four_sides(got: Framed) -> bool:
     return got.field.corners is not None and set(got.frame.found) == set(frames.PAIRS)
 
 
-def _field_notes(placed: _Placed) -> list[str]:
-    """欄についての注記：範囲が欄に合っていないおそれのある欄の名前を、1つの文に挙げる。名前は、確かめる必要の高い順
+def _field_notes(placed: _Placed) -> list[Note]:
+    """欄についての注記：範囲が欄に合っていないおそれのある欄の名前を、1つの注記に挙げる。名前は、確かめる必要の高い順
     （線を越えた記入 → 隣の行に置かれている見込みの高い欄 → 線が見つからない欄 → 写真の枠のない欄 → 線が傾いた欄）に、
     重ねずに並べる"""
     names = _merged(
@@ -401,17 +364,18 @@ def below_limit(loc: Located, below: variants.Below) -> Located:
 
 def from_variant(v: variants.Variant, other_paper: bool = False) -> Located:
     """バリエーションと決めた結果（variants.judge・relocate）を、ページの判別の結果にする。罫線の対応で置いた範囲は、
-    見本と画素で合わせていないので、いつも要確認にする。枠の線を越えた記入がある欄は、欄の文を続けて、欄の名前を
-    挙げる（枠の線が見つからない欄の名前は挙げない。バリエーションの文が、全部の範囲がずれているおそれを言っている）。
-    other_paper は、様式を判別できない用紙も写っているか（OTHER_PAPER_NOTE を先に付ける）"""
-    notes = [i18n.tr(OTHER_PAPER_NOTE)] if other_paper else []
-    notes.append(i18n.tr(VARIANT_NOTE, name=v.spec.name))
+    見本と画素で合わせていないので、いつも要確認にする。枠の線を越えた記入がある欄は、欄の注記を続けて、欄の名前を
+    挙げる（枠の線が見つからない欄の名前は挙げない。バリエーションの注記が、全部の範囲がずれているおそれを言っている）。
+    other_paper は、様式を判別できない用紙も写っているか（NoteKind.OTHER_PAPER の注記を先に付ける）。バリエーションの
+    注記は、確かでない欄があっても欄の名前を挙げない（罫線の対応で置いた範囲は、どれもずれているおそれがあるため）"""
+    notes = [Note(NoteKind.OTHER_PAPER)] if other_paper else []
+    notes.append(Note(NoteKind.VARIANT, names=(v.spec.name,)))
     if v.crossed:
         notes.append(field_note(v.crossed, [f.name for f in v.fields]))
     return Located(
         form=v.spec.name,
         fields=list(v.fields),
-        note=i18n.tr("。", context="注記の区切り").join(notes),
+        notes=tuple(notes),
         used=(v.spec,),
         unframed=v.unframed,
         crossed=v.crossed,
@@ -561,8 +525,8 @@ def _unbent(
         return done
     try:
         moved = bend.transforms(gray, t.image, H, [t.fields[i] for i in redo])
-    except Exception:  # noqa: BLE001  補えなくても、今の変換の結果で墨消しする
-        traceback.print_exc()
+    except Exception as e:  # noqa: BLE001  補えなくても、今の変換の結果で墨消しする
+        crashlog.report_unexpected(e)
         return done
     done = list(done)
     for i, Hf in zip(redo, moved):
@@ -580,8 +544,8 @@ def _unbent(
             if not on_page:
                 result = _searched_wider(gray, t, i, H, Hf, result)
             done[i] = result
-        except Exception:  # noqa: BLE001  1つの欄の失敗で、ページ全体を失敗にしない
-            traceback.print_exc()
+        except Exception as e:  # noqa: BLE001  1つの欄の失敗で、ページ全体を失敗にしない
+            crashlog.report_unexpected(e)
     return done
 
 
@@ -701,7 +665,8 @@ def _checked(
 
 
 def _framed_on_page(gray, f, H, pairs, template, inside=False, depth_h=frames.DEPTH_H):
-    """framed のうち、ページの画像で探すもの。線を探す基準は、移した欄の辺ごとの両端の平均の位置とする
+    """欄 f を、ページの画像で探した枠の線（の中心）に合わせた結果を求める（framed のうち、ページの画像で探すもの）。
+    線を探す基準は、移した欄の辺ごとの両端の平均の位置とする
     （移した四隅を囲む長方形は、変換のわずかな傾きの分だけ外に広がり、外まで描いた範囲で線が探す範囲から外れた）"""
     moved = move_field(f, H)
     height, width = gray.shape
@@ -726,39 +691,22 @@ def _framed_on_page(gray, f, H, pairs, template, inside=False, depth_h=frames.DE
     crop = gray[y0:y1, x0:x1]
     rect = (float(left - x0), float(top - y0), float(right - left), float(bottom - top))
     frame = frames.find(crop, rect, pairs, inside, depth_h=depth_h)
-    crossed = ()
-    if template is not None:
-        to_crop = np.array([[1.0, 0, -x0], [0, 1.0, -y0], [0, 0, 1.0]]) @ H
-        crossed = frames.crossings(
-            crop, rect, frame, _template_crop(template, to_crop, crop.shape)
-        )
-    edge = {
-        "left": moved.x,
-        "top": moved.y,
-        "right": moved.x + moved.w,
-        "bottom": moved.y + moved.h,
+    to_crop = np.array([[1.0, 0, -x0], [0, 1.0, -y0], [0, 0, 1.0]]) @ H
+    crossed = _crossed_sides(crop, rect, frame, template, to_crop)
+    found = {
+        side: (line[0] + line[1]) / 2 + (x0 if side in ("left", "right") else y0)
+        for side in frames.SIDES
+        if (line := frame.side(side)) is not None
     }
-    for side in frames.SIDES:
-        if (line := frame.side(side)) is not None:
-            edge[side] = (line[0] + line[1]) / 2 + (
-                x0 if side in ("left", "right") else y0
-            )
-    field = Field(
-        f.name,
-        edge["left"],
-        edge["top"],
-        edge["right"] - edge["left"],
-        edge["bottom"] - edge["top"],
-        frame.found,
-    )
-    field, frame = _checked(field, frame, moved)
+    field, frame = _field_from_lines(f, moved, frame, found)
     return Framed(field, frame, crossed, 0.0)
 
 
 def _framed_on_template(
     gray, f, H, pairs, template, inside=False, depth_h=frames.DEPTH_H
 ):
-    """framed のうち、欄の周りを見本の座標に移した画像で探すもの。見つけた線の中心をページの上に戻す。
+    """見本の座標に移した画像で探した枠の線（の中心）に、欄 f をページの上で合わせた結果を求める（framed のうち、
+    欄の周りを見本の座標に移した画像で探すもの）。見つけた線の中心をページの上に戻す。
     線が見つかった辺は、辺の両端を移した位置の平均にする"""
     pad = FRAME_PAD
     x0, y0 = f.x - pad, f.y - pad
@@ -770,19 +718,9 @@ def _framed_on_template(
     )  # fmt: skip
     rect = (pad, pad, f.w, f.h)
     frame = frames.find(crop, rect, pairs, inside, blurred=True, depth_h=depth_h)
-    crossed = ()
-    if template is not None:
-        to_crop = np.array([[1.0, 0, -x0], [0, 1.0, -y0], [0, 0, 1.0]])
-        crossed = frames.crossings(
-            crop, rect, frame, _template_crop(template, to_crop, crop.shape)
-        )
+    to_crop = np.array([[1.0, 0, -x0], [0, 1.0, -y0], [0, 0, 1.0]])
+    crossed = _crossed_sides(crop, rect, frame, template, to_crop)
     moved = move_field(f, H)
-    edge = {
-        "left": moved.x,
-        "top": moved.y,
-        "right": moved.x + moved.w,
-        "bottom": moved.y + moved.h,
-    }
     fx, fy, fw, fh = frames.fit(rect, frame)
     corners = np.float32(
         [[fx, fy], [fx + fw, fy], [fx + fw, fy + fh], [fx, fy + fh]]
@@ -794,19 +732,12 @@ def _framed_on_template(
         "top": (tl, tr, 1),
         "bottom": (bl, br, 1),
     }
+    found = {}
     for side in frames.SIDES:
         if frame.side(side) is not None:
             a, b, k = ends[side]
-            edge[side] = float((a[k] + b[k]) / 2)
-    field = Field(
-        f.name,
-        edge["left"],
-        edge["top"],
-        edge["right"] - edge["left"],
-        edge["bottom"] - edge["top"],
-        frame.found,
-    )
-    field, frame = _checked(field, frame, moved)
+            found[side] = float((a[k] + b[k]) / 2)
+    field, frame = _field_from_lines(f, moved, frame, found)
     tilt = max(
         (abs(float(b[1] - a[1])) / 2 for side, a, b in (("top", tl, tr), ("bottom", bl, br))
          if frame.side(side) is not None),
@@ -818,6 +749,45 @@ def _framed_on_template(
         corners = tuple((float(x), float(y)) for x, y in (tl, tr, br, bl))
         field = replace(field, corners=corners)
     return Framed(field, frame, crossed, tilt)
+
+
+def _crossed_sides(
+    crop: np.ndarray,
+    rect: tuple[float, float, float, float],
+    frame: frames.Frame,
+    template: np.ndarray | None,
+    to_crop: np.ndarray,
+) -> tuple[str, ...]:
+    """切り出した画像 crop の欄 rect で、枠の線を越えた記入がある辺（frames.crossings）。見本の画像 template がなければ
+    調べない。to_crop は、見本の座標から crop の座標への変換（見本の印刷を crop に移して、記入と見分ける）"""
+    if template is None:
+        return ()
+    return frames.crossings(
+        crop, rect, frame, _template_crop(template, to_crop, crop.shape)
+    )
+
+
+def _field_from_lines(
+    f: Field, moved: Field, frame: frames.Frame, found: dict[str, float]
+) -> tuple[Field, frames.Frame]:
+    """欄 f をページに移した moved の4辺のうち、線が見つかった辺を found（辺 → ページの上の位置）で置き換えた欄を作り、
+    幅か高さが1画素未満になった組を戻す（_checked）"""
+    edge = {
+        "left": moved.x,
+        "top": moved.y,
+        "right": moved.x + moved.w,
+        "bottom": moved.y + moved.h,
+        **found,
+    }
+    field = Field(
+        f.name,
+        edge["left"],
+        edge["top"],
+        edge["right"] - edge["left"],
+        edge["bottom"] - edge["top"],
+        frame.found,
+    )
+    return _checked(field, frame, moved)
 
 
 def _scale(f: Field, H: np.ndarray) -> float:
@@ -844,7 +814,7 @@ def _template_crop(
 
 
 def _all_fields(names: Sequence[str], every: Collection[str]) -> bool:
-    """要確認の文で、欄の名前を並べず「すべての欄」とするか：ページの全部の範囲（every。2つ以上）にあたるとき
+    """欄の注記で、欄の名前を並べず「すべての欄」とするか：ページの全部の範囲（every。2つ以上）にあたるとき
     （線が消えた白黒2値の扶養控除等申告書では10欄の名前が並ぶため）。names と every は欄ごとの名前で、同じ様式が
     2枚写っていれば同じ名前が重なる。数でも比べるので、2枚のうち1枚の欄だけなら「すべて」にしない"""
     return (
@@ -852,21 +822,12 @@ def _all_fields(names: Sequence[str], every: Collection[str]) -> bool:
     )
 
 
-def _listed(names: Sequence[str]) -> dict:
-    """要確認の文に並べる名前（重なりを除き、出てきた順）と数"""
-    unique = list(dict.fromkeys(names))
-    return {"names": i18n.quoted(unique), "count": len(unique)}
-
-
-def field_note(names: Sequence[str], every: Collection[str]) -> str:
-    """範囲が欄に合っていないおそれのある欄の「⚠要確認」の文（枠の線を越えた記入、隣の行に置かれている見込みの高い
-    欄、枠の線が見つからない欄、写真の枠のない欄、写真で線が傾いた欄）。欄の名前は「」で囲んで並べる。何を確かめるかや
-    操作の案内は書かない（ラベルが「要確認」で、起きているおそれのあることだけを書く）"""
+def field_note(names: Sequence[str], every: Collection[str]) -> Note:
+    """範囲が欄に合っていないおそれのある欄の注記（枠の線を越えた記入、隣の行に置かれている見込みの高い欄、枠の線が
+    見つからない欄、写真の枠のない欄、写真で線が傾いた欄）。欄の名前は、重なりを除き、出てきた順に持つ"""
     if _all_fields(names, every):
-        return i18n.tr("すべての欄の範囲が、欄に合っていないおそれがあります")
-    return i18n.tr(
-        "{names}の欄の範囲が、欄に合っていないおそれがあります", **_listed(names)
-    )
+        return Note(NoteKind.ALL_FIELDS)
+    return Note(NoteKind.FIELDS, names=tuple(dict.fromkeys(names)))
 
 
 def fit_to_frame(

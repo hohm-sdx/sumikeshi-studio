@@ -21,7 +21,7 @@ QtWidgets = pytest.importorskip(
 # 画面のテストのファイルが、ここから読み込む
 import shiboken6  # noqa: F401
 from PySide6 import QtCore, QtGui  # noqa: F401
-from PySide6.QtCore import QSettings, Qt  # noqa: F401
+from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from userforms import install_bundled
 
@@ -41,8 +41,8 @@ def settle(win):
             win,
             lambda: (
                 session.background.running == 0
-                and session.analyzer.running == 0
-                and session.analyzer.calling == 0
+                and session.analyzer.dispatch.running == 0
+                and session.analyzer.dispatch.calling == 0
             ),
             sec=120,
         )
@@ -142,7 +142,7 @@ def use_forms_folder(tmp_path):
     """起動の画面で選んだ様式のフォルダに見立てたフォルダ。導入で入れるのと同じ配布用パッケージの3様式を置く"""
     folder = tmp_path / "様式"
     install_bundled(folder)
-    prefs.settings().setValue(prefs.FORMS_FOLDER_KEY, str(folder))
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(folder))
     return folder
 
 
@@ -194,3 +194,53 @@ def open_forms_window(lw):
     assert not lw.isVisible()
     wait(lw, lambda: not win.panel.busy)
     return win
+
+
+def describe(widget) -> str:
+    """部品を見分ける文：名前（objectName）。名前がなければ、型の名前と、文（text。なければ空）と、名前のある一番近い
+    親の部品の名前"""
+    if widget.objectName():
+        return widget.objectName()
+    text = widget.text() if hasattr(widget, "text") else ""
+    parent = widget.parentWidget()
+    while parent is not None and not parent.objectName():
+        parent = parent.parentWidget()
+    inside = f"（{parent.objectName()} の中）" if parent is not None else ""
+    return f"{type(widget).__name__}「{text}」{inside}"
+
+
+def tab_order(window) -> list[str]:
+    """window の中で、Tab キーで移る部品（フォーカスの受け方に Tab を含む部品）を、Tab キーで移る順に並べたもの
+    （describe の文）。表示していない部品と、使えない部品も含める（Tab キーの順は、状態でなく、部品を作る順で決まるため）"""
+    out = []
+    widget = window.nextInFocusChain()
+    while widget is not window:
+        if widget.focusPolicy() & Qt.FocusPolicy.TabFocus and window.isAncestorOf(
+            widget
+        ):
+            out.append(describe(widget))
+        widget = widget.nextInFocusChain()
+    return out
+
+
+def toolbar_items(bar) -> list[str]:
+    """ツールバーに並ぶものを、左からの順に並べたもの：操作は名前（objectName。なければ文）、区切りは「|」、部品は
+    describe の文"""
+    out = []
+    for action in bar.actions():
+        if action.isSeparator():
+            out.append("|")
+        elif isinstance(action, QtWidgets.QWidgetAction) or not action.text():
+            out.append(describe(bar.widgetForAction(action)))
+        else:
+            out.append(action.objectName() or action.text())
+    return out
+
+
+def shortcut_table(window) -> dict[str, list[str]]:
+    """window の中の、キーを割り当てた操作：操作の名前（objectName。なければ文）→ キーの一覧"""
+    return {
+        action.objectName() or action.text(): [s.toString() for s in action.shortcuts()]
+        for action in window.findChildren(QtGui.QAction)
+        if action.shortcuts()
+    }
