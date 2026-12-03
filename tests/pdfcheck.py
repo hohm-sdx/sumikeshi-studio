@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """出力した PDF の検査（テストの補助）
 
-ツールは出力のたびには検査しない。出力の中身はコードと uv.lock で固定したライブラリだけで決まるので、コードや
+アプリは出力のたびには検査しない。出力の中身はコードと uv.lock で固定したライブラリだけで決まるので、コードや
 ライブラリを変えたときに、テストと、試験用のパッケージの自動の確認（このファイルをそのまま入れ、Windows で出力した試験用の
 PDF を確かめる）でかける。
 
@@ -129,7 +129,7 @@ def _page_left(page: pdfium.PdfPage) -> set[str]:
 def _dictionaries(data: bytes) -> list[bytes] | None:
     """PDF のファイルの中の間接オブジェクトの、ストリームの中身を除いた部分の一覧
 
-    従来の形の相互参照表（xref）だけを読む。ツールは出力をこの形で書く（オブジェクトストリームを使わない。export.PdfWriter）。
+    従来の形の相互参照表（xref）だけを読む。アプリは出力をこの形で書く（オブジェクトストリームを使わない。export.PdfWriter）。
     読めないとき（相互参照ストリームなど）は None。
     """
     start = data.rfind(b"startxref")
@@ -163,7 +163,7 @@ def _dictionaries(data: bytes) -> list[bytes] | None:
 
 def black(out_path: Path, index: int, job: export.PageJob) -> bool:
     """出力したPDFの1ページ（index は0始まり）を画像にし、墨消しの依頼 job の範囲（長方形と、長方形でない範囲）が
-    すべて黒いかを返す（もとは export.check_page）。長方形でない範囲は、出力が塗るのと同じ画素（export.polygon_pixels）を見る"""
+    すべて黒いかを返す。長方形でない範囲は、出力が塗るのと同じ画素（export.polygon_pixels）を見る"""
     gray = imaging.render_pdf_page(out_path, index, imaging.WORK_DPI / 72, gray=True)
     sx = gray.shape[1] / job.work_shape[1]
     sy = gray.shape[0] / job.work_shape[0]

@@ -8,16 +8,17 @@
 Notice で知らせる。画面の Owner.post は Qt の合図を通るので、画面の部品は画面のスレッドでだけ触られる。
 
 ページの解析は、別のプロセス（解析のプロセス）で行う。同じプロセスのスレッドで解析すると、画面が止まることが
-あるため（PDF のライブラリが PyMuPDF だったときに測ると、ページを画像にするあいだ GIL を持ったままになり、画面が
-1ページにつき約0.15〜0.25秒止まった）。CPU とメモリに余裕があれば、解析のプロセスを2つにして、2ページを同時に
-解析する。
+あるため（ライブラリが GIL を持ったまま処理するあいだ、画面のスレッドは動けない）。CPU とメモリに余裕があれば、
+解析のプロセスを2つにして、2ページを同時に解析する。
 """
 
 import multiprocessing
 import os
+import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import CancelledError, Executor, Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -31,10 +32,10 @@ from .message import Join, Msg, TextError
 from .review import Document, Failure, FailureKind
 from .texts import Common
 
-# 解析のプロセスを2つにする条件。解析のプロセス1つのメモリは約0.5GB（1つ増やしたときの空きメモリの減りは、論理 CPU 8・
-# メモリ 8GB の環境で約0.2〜0.3GB）なので、空きメモリの少ない PC では1つにする。起動したときの空きが 2GB 以上あれば、
-# 2つにしても、メモリが少ない状態に切り替える境目（workcache.LOW_MEMORY）までは余裕が残る見込み。8コアの環境では、
-# 20ページの解析が約3割短くなった
+# 解析のプロセスを2つにする条件。解析のプロセスを1つ増やすと、その分だけ空きメモリが減るので、空きメモリの少ない PC
+# では1つにする。起動したときの空きが 2GB 以上あれば、
+# 2つにしても、メモリが少ない状態に切り替える境目（workcache.LOW_MEMORY）までは余裕が残る見込み。2つにすると、
+# 2ページを同時に解析するので、コアの多い PC では解析の時間が短くなる
 TWO_PROCESSES_MIN_CPUS = 4
 TWO_PROCESSES_MIN_AVAILABLE = 2 * 1024**3  # 起動したときの空きメモリ（バイト）
 # 解析のプロセスの数を指定する環境変数（Windows で1つと2つを比べるためのもの）
@@ -42,6 +43,15 @@ ENV_PROCESSES = "SUMIKESHI_STUDIO_ANALYSIS_PROCESSES"
 # 出力の墨消しを出すときに解析のプロセスが終わっていたら、画面のスレッドが作り直すのを待つ時間（秒）。作り直しは、
 # 画面のスレッドで、終わったことが知らされた直後に行う
 RESTART_WAIT = 30.0
+# 別のプロセスの部品の確認（PartCheckChild）が上限を過ぎても終わらないときに、止めるまで待つ余裕（秒）。上限の直前に
+# 読み込み直し始めると、止められたままの部品の数だけ読み込みが続く（止められる読み込みは、判定を待つので時間がかかる）
+CHILD_MARGIN = 30
+CHILD_CLOSE_WAIT = 5  # 別のプロセスを止めた後と、出力を読むスレッドが終わるのを待つ秒数
+CHILD_TAIL = 5  # 異常のときの理由として、記録に残す別のプロセスの出力の最後の行の数
+CHILD_LINE_CHARS = 200  # 記録に残す出力の1行の文字の数の上限
+CREATE_NO_WINDOW = 0x08000000  # 子のプロセスにコンソールのウィンドウを作らない（Windows のプロセスの作り方の値）
+# 起動の準備の途中で画面を閉じた（Preloader._prepare の結果）
+CANCELLED = object()
 
 
 class AnalysisError(TextError):
@@ -117,14 +127,16 @@ def load_forms(choice: formstore.FolderChoice, off: frozenset[str]) -> formstore
         )
 
 
-def preload_failure(e: BaseException) -> Msg:
+def preload_failure(
+    e: BaseException, limit: float = nativecheck.STARTUP_LIMIT
+) -> Msg | Join:
     """起動の準備の失敗の理由：例外の型の名前と文（問い合わせのときに要るので、汎用の文にしない）。アプリケーション
-    制御に止められたときは、止められたことの説明を前に置く"""
-    error = texts.error_with_kind(e)
+    制御に止められたときは、起動のときの部品の確認で止められたときと同じ文（nativecheck.blocked_text。limit は、その
+    起動の部品の確認の上限）にする（止められた部品の名前は画面に出さず、呼んだ側が例外を異常終了の記録に書く）"""
     if isinstance(e, TextError):
-        return error
-    blocked = nativecheck.policy_message(f"{type(e).__name__}: {e}")
-    return Common.PRELOAD_BLOCKED(blocked=blocked, error=error) if blocked else error
+        return texts.error_with_kind(e)
+    blocked = nativecheck.policy_message(f"{type(e).__name__}: {e}", limit)
+    return blocked if blocked is not None else texts.error_with_kind(e)
 
 
 class Owner:
@@ -478,14 +490,134 @@ class Analyzer:
         self._pump()
 
 
+class PartCheckChild:
+    """画面から起動したときの部品の確認を、別のプロセス（同梱の python.exe で nativecheck.main）で行う
+
+    同じプロセスの中で部品を読み込むと、スマート アプリ コントロールの判定を待つあいだ、画面のスレッドのスレッドの開始と
+    DLL の読み込みも待たされ、起動の画面が答えなくなるため。やり取りは、標準出力の行（読み込み直す前の
+    nativecheck.CHILD_RETRYING）と、終了の番号だけにする（止められた部品の名前は、別のプロセスが異常終了の記録に書く）。
+
+    スレッドの決まり：run は起動の準備のスレッドから呼び、別のプロセスが終わるまで（上限 limit に CHILD_MARGIN を足した秒
+    まで）待つ。結果は、PASSED・BLOCKED・TIMEOUT（上限を過ぎても終わらず、止めた）・STOPPED（stop で止めた）・ABNORMAL
+    （起動できない・途中で終わった・0 と 20 のほかの番号で終わった）と、記録に書く理由（英語）。読み込み直す前の行を
+    受け取ったら、別のプロセスの出力を読むスレッドで、say に Common.PARTS_CHECKING を渡す。stop は、どのスレッドから
+    呼んでもよい（アプリを閉じるとき）。command と popen は、テストで置き換える。
+    """
+
+    PASSED, BLOCKED, TIMEOUT, STOPPED, ABNORMAL = (
+        "passed",
+        "blocked",
+        "timeout",
+        "stopped",
+        "abnormal",
+    )
+
+    def __init__(
+        self,
+        limit: float,
+        say: Callable[[Msg], None],
+        command: list[str] | None = None,
+        popen: Callable[..., subprocess.Popen] = subprocess.Popen,
+    ):
+        self.limit, self.say = limit, say
+        self.command = command or nativecheck.child_command(limit)
+        self.popen = popen
+        self.process: subprocess.Popen | None = None
+        self.lock = threading.Lock()
+        self.stopped = False
+
+    def run(self) -> tuple[str, str]:
+        with self.lock:
+            if self.stopped:
+                return self.STOPPED, "was stopped before starting"
+            try:
+                self.process = self.popen(
+                    self.command,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    # 画面のプロセス（pythonw.exe）から python.exe を起動しても、コンソールのウィンドウを出さない
+                    creationflags=CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                )
+            except (OSError, ValueError) as e:
+                return self.ABNORMAL, f"could not be started ({type(e).__name__}: {e})"
+        process = self.process
+        tail: deque[str] = deque(maxlen=CHILD_TAIL)
+        reader = threading.Thread(
+            target=self._read, args=(process, tail), name="part-check", daemon=True
+        )
+        reader.start()
+        try:
+            code = process.wait(self.limit + CHILD_MARGIN)
+        except subprocess.TimeoutExpired:
+            self._kill(process)
+            reader.join(CHILD_CLOSE_WAIT)
+            return (
+                self.TIMEOUT,
+                f"did not finish within {self.limit + CHILD_MARGIN:.0f} s; stopped it",
+            )
+        reader.join(CHILD_CLOSE_WAIT)
+        if self.stopped:
+            return self.STOPPED, "was stopped"
+        if code == nativecheck.CHILD_PASSED:
+            return self.PASSED, ""
+        if code == nativecheck.CHILD_BLOCKED:
+            return self.BLOCKED, ""
+        output = " | ".join(tail)
+        return self.ABNORMAL, f"ended with exit code {code}" + (
+            f" (last output: {output})" if output else ""
+        )
+
+    def _read(self, process: subprocess.Popen, tail: deque[str]) -> None:
+        """別のプロセスの出力を、終わるまで1行ずつ読む（読み込み直す前の行のほかは、最後の数行を理由のために残す）"""
+        for line in process.stdout:
+            text = line.strip()
+            if text == nativecheck.CHILD_RETRYING:
+                self.say(Common.PARTS_CHECKING)
+            elif text:
+                tail.append(text[:CHILD_LINE_CHARS])
+
+    def stop(self) -> None:
+        with self.lock:
+            self.stopped = True
+            process = self.process
+        if process is not None:
+            self._kill(process)
+
+    @staticmethod
+    def _kill(process: subprocess.Popen) -> None:
+        if process.poll() is None:
+            try:
+                process.kill()
+                process.wait(CHILD_CLOSE_WAIT)
+            except OSError, subprocess.TimeoutExpired:
+                pass
+
+
 class Preloader:
-    """起動の準備：署名のない部品の確認（nativecheck.check_at_start）、解析のプロセスの立ち上げ（OCR と型の準備）と、
-    画面のプロセスで使う重いライブラリの読み込み
+    """起動の準備：署名のない部品の確認、解析のプロセスの立ち上げ（OCR と型の準備）と、画面のプロセスで使う重いライブラリ
+    の読み込み
+
+    部品の確認：画面から起動したとき（check を渡さない Windows）は、別のプロセスで確かめる（PartCheckChild。child で
+    置き換える）。別のプロセスが異常のとき（ABNORMAL）と、別のプロセスで通った後に、このプロセスが部品の読み込みで止め
+    られたとき（preload_failure が止められたときの文を返す失敗）は、異常終了の記録に理由を書き、rechecking を出してから、
+    このプロセスの中で確かめ直す（check_at_start。どの異常でも、このプロセスで確かめる形と同じ動きになる）。別のプロセスが
+    上限を過ぎても終わらないとき（TIMEOUT）は、確かめ直さずに、上限まで止められたときと同じ文にする（さらに上限まで待たせ
+    ないため）。check を渡したとき（コマンドラインとテスト）と、Windows でないときは、check（省くと check_at_start）で、
+    このプロセスの中で確かめる。check は、文を渡す関数と、上限（limit）と通ったときに呼ぶ関数（passed）を受け取り、上限まで
+    止められたら画面に出す文を、そうでなければ None を返す。
 
     スレッドの決まり：持ち主のスレッドで作り（Session.start）、start で起動の準備のスレッド（thread）を立てる。run は、
     起動の準備のスレッドで動き、Analyzer.start を呼ぶ。done（失敗したときは理由の文（文の型）、成功したときは None）と、
-    progress（止められた部品を読み込み直す前の文。部品が通ったら None）は、持ち主のスレッドで出す。check は、部品を確かめる関数（文を渡す
-    関数を受け取り、上限まで止められたら画面に出す文を、そうでなければ None を返す。テストでは置き換える）。
+    progress（止められた部品を読み込み直す前の文。部品が通ったら None）と、checked（部品の確認が終わった。止められたとき
+    は done の後）と、rechecking（このプロセスの中で確かめ直し始めた）は、持ち主のスレッドで出す。limit は部品の確認の上限、remember は確認が通った
+    ときに覚える処理（prefs.part_check_plan で、持ち主のスレッドで決めたもの。なければ None）で、remember は持ち主の
+    スレッドで動かす（設定のファイルは、ほかの項目と同じスレッドで書く。起動の準備のスレッドで書くと、同じときに画面の
+    スレッドが書いた項目を消すことがあるため）。stop は、アプリを閉じるときに、どのスレッドから呼んでもよい（別のプロセス
+    を止め、その後は何も知らせない）。
     """
 
     def __init__(
@@ -493,64 +625,164 @@ class Preloader:
         owner: Owner,
         analyzer: Analyzer,
         check: Callable[[Callable[[Msg], None]], Msg | Join | None] | None = None,
+        limit: float = nativecheck.STARTUP_LIMIT,
+        remember: Callable[[], None] | None = None,
+        child: Callable[[float, Callable[[Msg], None]], PartCheckChild] | None = None,
     ):
         self.owner = owner
         self.analyzer = analyzer
-        self.check = check or nativecheck.check_at_start
+        self.check = check
+        if child is None and check is None and sys.platform == "win32":
+            child = PartCheckChild
+        self.child_type = child
+        self.child: PartCheckChild | None = None
+        self.limit, self.remember = limit, remember
         self.done = Notice(owner)
+        # 部品の確認が終わった（止められた部品がなくなったか、上限まで止められた）。持ち主のスレッドで出す
+        self.checked = Notice(owner)
+        self.rechecking = Notice(owner)
         self.progress = Notice(owner)
-        # ツールを終えるときは Session.shutdown が終わるのを待つ（待ちきれなければ、プロセスと一緒に終わる）
+        self.stopping = False
+        self.passed_in_child = False
+        # 解析のプロセスの準備（Analyzer.start が返したもの。確かめ直した後の準備は、これをそのまま使う）
+        self.ready: Future | None = None
+        # アプリを終えるときは Session.shutdown が終わるのを待つ（待ちきれなければ、プロセスと一緒に終わる）
         self.thread = threading.Thread(target=self.run, name="preload", daemon=True)
 
     def start(self) -> None:
         self.thread.start()
 
+    def stop(self) -> None:
+        self.stopping = True
+        child = self.child
+        if child is not None:
+            child.stop()
+
     def run(self) -> None:
-        if (blocked := self._check()) is not None:
-            self.owner.post(partial(self.done.emit, blocked))
+        blocked = self._check()
+        if self.stopping:
+            return
+        if self._checked(blocked):
             return
         # 部品が通ったら、読み込み直していることを示す文を消す（準備は、解析のプロセスを立ち上げるまで続く）
         self.owner.post(partial(self.progress.emit, None))
+        error, here = self._prepare()
+        if error is CANCELLED:
+            return
+        if self.passed_in_child and here and nativecheck.is_blocked(error):
+            crashlog.write(
+                "part check: passed in the separate process, but this process was blocked"
+                " when loading parts; checking again in this process"
+            )
+            blocked = self._check_here(nobody)
+            if self._checked(blocked):
+                return
+            self.owner.post(partial(self.progress.emit, None))
+            error, _ = self._prepare()
+            if error is CANCELLED:
+                return
+        self.owner.post(partial(self.done.emit, error))
+
+    def _checked(self, blocked: Msg | Join | None) -> bool:
+        """部品の確認が終わったことを知らせる。上限まで止められたら（blocked が文）、止められた文（done）を checked より
+        先に出して、真を返す。checked を受けた起動の画面が、そのときに止められたかを見て、枠を消して押せるように戻すかを
+        決めるため"""
+        if blocked is not None:
+            self.owner.post(partial(self.done.emit, blocked))
+        self.owner.post(self.checked.emit)
+        return blocked is not None
+
+    def _prepare(self) -> tuple[object, bool]:
+        """解析のプロセスの準備を先に始め、そのあいだに画面のプロセスの読み込みを行う。結果：失敗の文（成功は None、準備の途中で
+        画面を閉じたら CANCELLED）と、失敗がこのプロセスの読み込み（解析のプロセスの数を決めるときの psutil を含む）で
+        起きたか（解析のプロセスの失敗でなく）。2回目は、立ち上げた解析のプロセスをそのまま使う"""
+        here = True
         try:
-            # 解析のプロセスの準備を先に始め、そのあいだに画面のプロセスの読み込みを行う
-            ready = self.analyzer.start()
+            if self.ready is None:
+                self.ready = self.analyzer.start()
             from . import export, imaging  # noqa: F401  開く・出力に使う。読み込むこと自体が準備
 
-            ready.result()
-            error = None
+            here = False
+            self.ready.result()
+            return None, False
         except CancelledError:  # 準備の途中で画面を閉じた
-            return
+            return CANCELLED, False
         except BrokenProcessPool as e:
             crashlog.report_unexpected(e)
-            error = Common.ANALYSIS_NOT_STARTED
+            return Common.ANALYSIS_NOT_STARTED, False
         # どんな失敗でも画面に知らせる。スマート アプリ コントロールなどに部品を止められたときは、何が起きたか分かる文にする
         except Exception as e:  # noqa: BLE001
             crashlog.report_unexpected(e)
-            error = preload_failure(e)
-        self.owner.post(partial(self.done.emit, error))
+            return preload_failure(e, self.limit), here
+
+    def _say(self, text: Msg) -> None:
+        self.owner.post(partial(self.progress.emit, text))
+
+    def _passed(self) -> Callable[[], None]:
+        remember = self.remember
+        return (lambda: self.owner.post(remember)) if remember else nobody
 
     def _check(self) -> Msg | Join | None:
         """署名のない部品を、解析のプロセスと重いライブラリが読み込む前に確かめる"""
-        return check_parts(
-            lambda text: self.owner.post(partial(self.progress.emit, text)), self.check
+        if self.child_type is None:
+            return check_parts(
+                self._say, self.check, limit=self.limit, passed=self._passed()
+            )
+        self.child = self.child_type(self.limit, self._say)
+        if self.stopping:
+            self.child.stop()
+        try:
+            kind, reason = self.child.run()
+        except Exception as e:  # noqa: BLE001  ほかの異常と同じく、このプロセスで確かめ直す
+            kind, reason = PartCheckChild.ABNORMAL, f"raised {type(e).__name__}: {e}"
+        if kind == PartCheckChild.PASSED:
+            self.passed_in_child = True
+            self._passed()()
+            return None
+        if kind == PartCheckChild.STOPPED:
+            return None
+        if kind == PartCheckChild.BLOCKED:
+            return nativecheck.blocked_text(self.limit)
+        if kind == PartCheckChild.TIMEOUT:
+            crashlog.write(f"part check: the separate process {reason}")
+            return nativecheck.blocked_text(self.limit)
+        crashlog.write(
+            f"part check: the separate process {reason}; checking again in this process"
         )
+        return self._check_here(self._passed())
+
+    def _check_here(self, passed: Callable[[], None]) -> Msg | Join | None:
+        """このプロセスの中で確かめ直す（rechecking を出してから、check_at_start で）"""
+        self.owner.post(self.rechecking.emit)
+        return check_parts(self._say, limit=self.limit, passed=passed)
+
+
+def nobody() -> None:
+    """何もしない（部品の確認が通っても、覚えることがないとき）"""
+
+
+def check_at_start(say: Callable[[Msg], None], **options) -> Msg | Join | None:
+    """起動のときの部品の確認（nativecheck.check_at_start。options は、その wait・stop など）。4551 のほかの番号で
+    読み込めなかった部品は、異常終了の記録に書く"""
+    return nativecheck.check_at_start(say, record=crashlog.write, **options)
 
 
 def check_parts(
     say: Callable[[Msg], None],
-    check: Callable[[Callable[[Msg], None]], Msg | Join | None] | None = None,
+    check: Callable[..., Msg | Join | None] | None = None,
+    **options,
 ) -> Msg | Join | None:
-    """起動のときに、署名のない部品を確かめる（check。省くと nativecheck.check_at_start）。上限まで止められたら画面に
-    出す文を、そうでなければ None を返す。確かめる処理の失敗では、起動を止めない（部品が止められていれば、この後の
-    読み込みの失敗を、今の文で知らせる）"""
+    """起動のときに、署名のない部品を確かめる（check。省くと check_at_start。options は check に渡す。コマンドラインは、
+    Ctrl+C で待つのをやめる wait と stop を渡す）。上限まで止められたら画面に出す文を、そうでなければ None を返す。
+    確かめる処理の失敗では、起動を止めない（部品が止められていれば、この後の読み込みの失敗を、今の文で知らせる）"""
     try:
-        return (check or nativecheck.check_at_start)(say)
+        return (check or check_at_start)(say, **options)
     except Exception as e:  # noqa: BLE001
         crashlog.report_unexpected(e)
         return None
 
 
-def checked(_say: Callable[[Msg], None]) -> None:
+def checked(_say: Callable[[Msg], None], **_options) -> None:
     """起動のときの部品の確認を、起動の準備より前に済ませたときに、Session に渡す確認（何もしない。コマンドライン）"""
 
 
@@ -588,7 +820,7 @@ class Exporter:
         # Document, 出力先, ExportReport か None, Failure か None
         self.file_done = Notice(owner)
         self.all_done = Notice(owner)
-        # ツールを終えるときは Session.shutdown が終わるのを待つ（画面は、出力のあいだ閉じない）
+        # アプリを終えるときは Session.shutdown が終わるのを待つ（画面は、出力のあいだ閉じない）
         self.thread = threading.Thread(target=self.run, name="export", daemon=True)
         self.jobs = [
             (
@@ -694,7 +926,7 @@ class Background:
 
     def __init__(self, owner: Owner):
         self.owner = owner
-        self.running = 0  # 途中の処理の数（様式を保存している途中は、ツールを終えない）
+        self.running = 0  # 途中の処理の数（様式を保存している途中は、アプリを終えない）
 
     def run(self, fn: Callable, *args, callback: Callable) -> None:
         self.running += 1
@@ -725,7 +957,7 @@ class Session:
     失敗したときは理由の文（文の型）、成功したときは None）は、持ち主のスレッドで出す。
     """
 
-    # ツールを終えるときに、起動の準備と出力のスレッドの終わりを待つ時間（秒）
+    # アプリを終えるときに、起動の準備と出力のスレッドの終わりを待つ時間（秒）
     SHUTDOWN_WAIT = 30.0
 
     def __init__(
@@ -734,7 +966,7 @@ class Session:
         check: Callable[[Callable[[Msg], None]], Msg | Join | None] | None = None,
     ):
         self.owner = owner
-        # 起動の準備で部品を確かめる関数（Preloader の check。省くと nativecheck.check_at_start）
+        # 起動の準備で部品を確かめる関数（Preloader の check。省くと check_at_start）
         self.check = check
         # ページの解析を、解析のプロセスに頼む（処理の終わりは、持ち主のスレッドで受け取る）
         self.analyzer = Analyzer(owner)
@@ -750,6 +982,15 @@ class Session:
         self.started = False
         self.ready = False
         self.error: Msg | Join | None = None  # 起動の準備に失敗した理由
+        # 起動のときの部品の確認のあいだ（start から、確認が終わるまで）。そのあいだは、起動の画面の言語の欄のほかを
+        # 押せない。check_started は、確認を始めた時刻（time.monotonic。経過の時間を出す）、check_limit はその上限
+        self.checking = False
+        self.check_started = 0.0
+        self.check_limit = nativecheck.STARTUP_LIMIT
+        self.checked = Notice(owner)
+        # 部品の確認を、このプロセスの中で確かめ直し始めた（Preloader.rechecking。check_started を今にする）
+        self.rechecking = Notice(owner)
+        self.preloader: Preloader | None = None
 
     @property
     def preloading(self) -> bool:
@@ -758,15 +999,26 @@ class Session:
 
     @property
     def engine(self) -> ocr.Engine:
-        """使う OCR（RapidOCR だけ。設定の「ocr/engine」は読まない）"""
+        """使う OCR（RapidOCR だけ）"""
         return ocr.Engine.RAPIDOCR
 
-    def start(self) -> None:
-        """起動の準備を裏で始める（2回目からは何もしない）"""
+    def start(
+        self,
+        limit: float = nativecheck.STARTUP_LIMIT,
+        remember: Callable[[], None] | None = None,
+    ) -> None:
+        """起動の準備を裏で始める（2回目からは何もしない）。limit と remember は、部品の確認の上限と、通ったときに覚える
+        処理（Preloader）"""
         if self.started:
             return
         self.started = True
-        pre = Preloader(self.owner, self.analyzer, self.check)
+        self.checking = True
+        self.check_started = time.monotonic()
+        self.check_limit = limit
+        pre = Preloader(self.owner, self.analyzer, self.check, limit, remember)
+        self.preloader = pre
+        pre.checked.connect(self._checked)
+        pre.rechecking.connect(self._rechecking)
         pre.done.connect(self._preloaded)
         pre.progress.connect(self._progress)
         self.keep(pre.thread)
@@ -776,13 +1028,13 @@ class Session:
         self, jobs: list[tuple[Document, Path]], replace: Iterable[Path] = ()
     ) -> Exporter:
         """ファイルを出力する Exporter を作る（墨消しする処理は、今の解析のプロセスで行う）。呼んだ側が合図をつないでから
-        start を呼ぶ。ツールを終えるときは、出力のスレッドの終わりを待つ"""
+        start を呼ぶ。アプリを終えるときは、出力のスレッドの終わりを待つ"""
         th = Exporter(self.owner, jobs, self.analyzer.masker, replace)
         self.keep(th.thread)
         return th
 
     def keep(self, thread: threading.Thread) -> None:
-        """裏のスレッドを、ツールを終えるときに終わりを待つものとして持つ。終わったスレッドは、ここで除く"""
+        """裏のスレッドを、アプリを終えるときに終わりを待つものとして持つ。終わったスレッドは、ここで除く"""
         self.threads = [t for t in self.threads if t.ident is None or t.is_alive()]
         self.threads.append(thread)
 
@@ -790,13 +1042,30 @@ class Session:
         self.preparing = text
         self.preparing_changed.emit(text)
 
+    @property
+    def blocked(self) -> bool:
+        """起動の準備が、部品を止められて失敗した（起動の画面は、中央の枠にそのことを出し、言語の欄のほかを押せない
+        ままにする）"""
+        return nativecheck.is_blocked(self.error)
+
+    def _checked(self) -> None:
+        self.checking = False
+        self.checked.emit()
+
+    def _rechecking(self) -> None:
+        self.checking = True
+        self.check_started = time.monotonic()
+        self.rechecking.emit()
+
     def _preloaded(self, error: Msg | Join | None) -> None:
         self.ready, self.error = error is None, error
         self.preparing = None
         self.ready_changed.emit(error)
 
     def shutdown(self) -> None:
-        """解析のプロセスを終え、裏のスレッドの終わりを待つ（ツールを終えるとき）"""
+        """別のプロセスの部品の確認と解析のプロセスを終え、裏のスレッドの終わりを待つ（アプリを終えるとき）"""
+        if self.preloader is not None:
+            self.preloader.stop()
         self.analyzer.shutdown()  # 解析中のページが終わると、解析のプロセスも終わる
         for th in list(self.threads):
             if th.ident is not None:

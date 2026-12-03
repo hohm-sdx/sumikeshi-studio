@@ -33,7 +33,7 @@ from sumikeshi_studio.notes import Note, NoteKind
 
 
 def _loop_align(T, P, fmap, at_t, at_p, scale_t, scale_p, across):
-    """align_lines と同じ重みを、組ごとのくり返しで求める形（numpy でまとめて計算する前の形）"""
+    """align_lines が numpy でまとめて求める重みを、組ごとのくり返しで求める形（align_lines と比べる基準）"""
     V = variants
     n, m = len(T), len(P)
     if n == 0 or m == 0:
@@ -426,7 +426,7 @@ def test_score_has_template_side_and_page_side():
 
 def test_rows_are_placed_when_only_height_changes():
     """行の高さだけが見本の2倍の表でも、欄を正しい行に置く（間隔は、線をまたぐ向きの大きさの比で比べる。線に沿った
-    向きの比で比べると、正しい組の重みが大きくなって行を飛ばした）"""
+    向きの比で比べると、正しい組の重みが大きくなって行を飛ばす）"""
     t_rows = [150, 190, 300, 340, 450, 490, 600, 640, 750]
     cols = [200, 600, 1000, 1400]
     p_rows = [100 + (y - 150) * 2 for y in t_rows]
@@ -671,9 +671,8 @@ def test_default_limit_skips_forms_without_lines_and_relocate_needs_lines_on_pag
 )
 def test_bundled_lines_stay_close_to_current_reading(form, form_id):
     """配布用パッケージの様式の罫線（.json の lines）は、罫線の読み取りを変えても読み直さない。同じ公開様式から今の
-    読み取りで読んだ罫線との一致度（どちらを見本にしても、2つの割合の小さいほう）が 0.95 以上であることを確かめる
-    （2026-11-21 は 0.98〜0.99）。下回ったら、tools/make_templates.py --reread-lines で読み直し、様式ごとの下限を
-    測り直す"""
+    読み取りで読んだ罫線との一致度（どちらを見本にしても、2つの割合の小さいほう）が 0.95 以上であることを確かめる。
+    下回ったら、tools/make_templates.py --reread-lines で読み直し、様式ごとの下限を測り直す"""
     kept = variants.template_model(bundled(form_id))
     now = variants.model(rulings.read(page_image(form)))
     assert min(variants.score(kept, now)) >= 0.95

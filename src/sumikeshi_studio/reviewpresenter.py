@@ -380,17 +380,24 @@ def wait_parts(
     pending,
     opening,
     loading: bool = False,
+    preparing: Msg | None = None,
+    blocked: bool = False,
 ) -> list[Part]:
     """画面下に、ほかのラベルより先に並べる、起動の準備と様式のフォルダの読み込みと、ファイルを開く途中のラベル
     （文, 種類, マウスを重ねたときの説明）。pending は、起動の準備が終わったら開くファイル。loading は、様式を
-    読み終わってファイルを開いている途中か"""
+    読み終わってファイルを開いている途中か。preparing は、起動のときの部品の確認で止められた部品を読み込み直している
+    ときの文（起動の画面の枠の見出しと同じ文）。blocked は、部品を止められて起動の準備ができなかったとき（起動の画面と
+    同じく、中立の色で「✕」を付けない）"""
     waits: list[Part] = []
     if preload_error is not None:
         failed = Common.FAILED_REASON(failed=Common.PRELOAD_FAILED, error=preload_error)
-        waits.append((Join("", ("✕ ", failed)), ERROR, ""))
+        if blocked:
+            waits.append((failed, NEUTRAL, ""))
+        else:
+            waits.append((Join("", ("✕ ", failed)), ERROR, ""))
     elif not ready:
         tip = Review.PRELOADING_PENDING_TIP if pending else Review.PRELOADING_TIP
-        waits.append((Review.PRELOADING_LABEL, NEUTRAL, tip))
+        waits.append((preparing or Review.PRELOADING_LABEL, NEUTRAL, tip))
     if opening is not None and loading:
         waits.append((Review.OPENING_LABEL, NEUTRAL, Review.OPENING_TIP))
     elif opening is not None:

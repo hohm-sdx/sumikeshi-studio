@@ -130,9 +130,8 @@ def _scan(img: np.ndarray, out: Path, angle: float, quarter_turns: int) -> Path:
     img = np.clip(img.astype(float) + noise, 0, 255).astype(np.uint8)
     img = np.ascontiguousarray(np.rot90(img, quarter_turns))
     entries = "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"
-    # 圧縮の強さは 1 にする（テストの時間を短くするため）。強さ 6 では1枚の圧縮に約0.5秒かかり、ふだんの
-    # テストで作る55枚の合計が約32秒だった（強さ 1 では約0.1秒・合計約4秒）。ファイルは1割ほど大きくなるが、
-    # 展開した画素は同じなので、解析の結果は変わらない
+    # 圧縮の強さは 1 にする（テストの時間を短くするため。強さを上げると1枚ごとの圧縮の時間が延び、テストで作る
+    # 画像の枚数の分だけ積み重なる）。ファイルは大きくなるが、展開した画素は同じなので、解析の結果は変わらない
     data = zlib.compress(img.tobytes(), 1)
     h, w = img.shape
     # 画像を貼る大きさは、ページの大きさ以上で最も小さい float32 の値にする。PDFium が描く画像の大きさと画素が、
@@ -377,8 +376,8 @@ def written_page(form: str, dpi: int, boxes=(), place: str = "center") -> np.nda
 def bent(img: np.ndarray, top: float, right: float) -> np.ndarray:
     """端が浮いて曲がった用紙に見立てて、画像の中身をなめらかにずらす（写真の試験画像に使う）
 
-    top：上から4割の帯で、上の端ほど中身を上に top 画素、左に 0.3 × top 画素までずらす（上の端が浮いた形。写真で測った
-    ずれ方をまねた）。right：右から4分の1の帯で、右の端ほど中身を右に right 画素までずらす（右の端が浮いた形）。
+    top：上から4割の帯で、上の端ほど中身を上に top 画素、左に 0.3 × top 画素までずらす（上の端が浮いた形。写真の用紙の
+    ずれ方に合わせる）。right：右から4分の1の帯で、右の端ほど中身を右に right 画素までずらす（右の端が浮いた形）。
     ずれは、帯の内側の端からの距離の2乗で大きくなる。ずらした分が切れないよう、上と右に白い余白を足す。
     """
     h, w = img.shape

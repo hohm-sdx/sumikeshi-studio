@@ -3,12 +3,14 @@
 """PowerShell のスクリプト（.ps1）の文を調べる補助（tests/test_install_scripts.py などが使う）
 
 - code_only：コメントを除き、文字列を空にした文（かっこの対応と、使うコマンド・演算子を調べるため）
+- comments：コメントの行の番号と文（コメントの書き方の決まりを調べるため）
 - parse_errors：PowerShell 7（pwsh）の構文の解析（[System.Management.Automation.Language.Parser]::ParseFile）の誤り。
   pwsh がなければ使えない（PWSH が None。テストは PWSH_MISSING を理由に飛ばす）
 - ps7_syntax：Windows に標準で入っている Windows PowerShell 5.1 にない、PowerShell 7 で足された演算子（文字列とコメントの外）
 - run_json：pwsh でスクリプトの文を動かし、出力の JSON を読む（関数を、作った値で動かして確かめるため）。pwsh_env は、
   そのときの環境変数
 - shadowed：関数が、スクリプト全体の変数を、同じ名前の引数か代入で隠している所（pwsh の構文の解析で調べる）
+- calls：スクリプトの中の関数の定義・コマンドの呼び出し・メソッドの呼び出しの一覧（pwsh の構文の解析で調べる）
 """
 
 import json
@@ -46,15 +48,17 @@ PS7_SYNTAX = {
 }
 
 
-def code_only(text: str) -> str:
-    """スクリプトからコメントを除き、文字列を空の文字列（'' か ""）に置き換えた文。括弧の対応と、使うコマンドを調べるため"""
-    out = []
+def parts(text: str):
+    """スクリプトを、コメント（# から行の終わりまで）・文字列（'…' と "…"）・それ以外の1文字に分けて、(種類, 文) を順に返す。
+    種類は "comment"・"'"・'"'・"code"。code_only と comments が、同じ分け方で文字列の中の # をコメントと取り違えないため"""
     i = 0
     while i < len(text):
         c = text[i]
         if c == "#":
             end = text.find("\n", i)
-            i = len(text) if end < 0 else end
+            end = len(text) if end < 0 else end
+            yield "comment", text[i:end]
+            i = end
         elif c == "'":
             j = i + 1
             while True:
@@ -63,18 +67,34 @@ def code_only(text: str) -> str:
                     j = k + 2
                     continue
                 break
-            out.append("''")
+            yield "'", text[i : k + 1]
             i = k + 1
         elif c == '"':
             j = i + 1
             while text[j] != '"':
                 j += 2 if text[j] == "`" else 1
-            out.append('""')
+            yield '"', text[i : j + 1]
             i = j + 1
         else:
-            out.append(c)
+            yield "code", c
             i += 1
-    return "".join(out)
+
+
+def code_only(text: str) -> str:
+    """スクリプトからコメントを除き、文字列を空の文字列（'' か ""）に置き換えた文。括弧の対応と、使うコマンドを調べるため"""
+    empty = {"comment": "", "'": "''", '"': '""'}
+    return "".join(empty.get(kind, part) for kind, part in parts(text))
+
+
+def comments(text: str) -> list[tuple[int, str]]:
+    """スクリプトのコメントの (行の番号, # の後ろの文) の一覧"""
+    found = []
+    line = 1
+    for kind, part in parts(text):
+        if kind == "comment":
+            found.append((line, part[1:]))
+        line += part.count("\n")
+    return found
 
 
 def ps7_syntax(text: str) -> list[str]:
@@ -172,6 +192,45 @@ def shadowed(paths: list[Path], work: Path) -> list[str]:
     """関数が、スクリプト全体の変数（ほかの関数が $script: を付けずに読むもの）を、同じ名前の引数か代入で隠している所。
     paths は、同じスクリプトとして読むファイル（ドットで読み込むファイルも並べる）"""
     return sorted(run_json(SHADOWED, work, [str(p) for p in paths]))
+
+
+# スクリプトの中の関数の定義（function）、コマンドの呼び出し（command。ドットと & で呼んだものは Dot・Ampersand）、
+# 静的なメソッドの呼び出し（static。名前は「[型]::メソッド」）、インスタンスのメソッドの呼び出し（method。名前はメソッドの
+# 名前だけ）を、構文木から1つずつ JSON で出す。text は、その呼び出しの文
+CALLS = """\
+$result = New-Object System.Collections.Generic.List[object]
+foreach ($path in $args) {
+    $tokens = $null
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+    $file = [IO.Path]::GetFileName($path)
+    foreach ($node in $ast.FindAll({ $true }, $true)) {
+        if ($node -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
+            $result.Add([pscustomobject]@{ file = $file; kind = "function"; name = $node.Name; text = "" })
+        } elseif ($node -is [System.Management.Automation.Language.CommandAst]) {
+            $kind = "command"
+            if ($node.InvocationOperator -ne "Unknown") { $kind = [string]$node.InvocationOperator }
+            $name = $node.GetCommandName()
+            if (-not $name) { $name = "" }
+            $result.Add([pscustomobject]@{ file = $file; kind = $kind; name = $name; text = $node.Extent.Text })
+        } elseif ($node -is [System.Management.Automation.Language.InvokeMemberExpressionAst]) {
+            $member = $node.Member.Extent.Text
+            if ($node.Static) {
+                $name = $node.Expression.Extent.Text + "::" + $member
+                $result.Add([pscustomobject]@{ file = $file; kind = "static"; name = $name; text = $node.Extent.Text })
+            } else {
+                $result.Add([pscustomobject]@{ file = $file; kind = "method"; name = $member; text = $node.Extent.Text })
+            }
+        }
+    }
+}
+ConvertTo-Json -InputObject $result.ToArray() -Compress -Depth 3
+"""
+
+
+def calls(paths: list[Path], work: Path) -> list[dict[str, str]]:
+    """paths のスクリプトの中の関数の定義・コマンドの呼び出し・メソッドの呼び出し（CALLS の項目。file・kind・name・text）"""
+    return run_json(CALLS, work, [str(p) for p in paths])
 
 
 def pwsh_env(work: Path) -> dict[str, str]:

@@ -22,7 +22,7 @@ src/sumikeshi_studio の .py を AST で読み（モジュールは読み込ま�
 
 - テストが monkeypatch.setattr で置き換える名前を、src が from … import でコピーしない。
 - src・tests・tools の「モジュール.名前」の名前と、from … import で取り込む名前が、そのモジュールにある。
-- 仕様の文書（docs/23-spec.md）の「2. 構成」の表に、src のモジュールがちょうど1回ずつある（仕様の文書がなければ
+- 仕様の文書（DOCS_TABLE）の「2. 構成」の表に、src のモジュールがちょうど1回ずつある（仕様の文書がなければ
   飛ばす）。
 - src の日本語の文は、文の定義（texts.py）か、日本語のまま残す一覧（KEEP_JAPANESE）にある。日本語の f 文字列はない。
 
@@ -149,12 +149,13 @@ QT_PACKAGES = {"PySide6", "shiboken6"}
 QT_INSIDE = {("crashlog", "install_qt_handler")}
 # 読み込む相手を限るモジュールと、読み込んでよいモジュール
 RESTRICTED = {
-    # 異常終了の記録：プロセスを始めるときの設定をするモジュールと、受け取って処理を続ける想定外の例外を記録に残す
-    # モジュール（report_unexpected）
+    # 異常終了の記録：プロセスを始めるときの設定をするモジュール（別のプロセスの部品の確認の入口 nativecheck.main を
+    # 含む）と、受け取って処理を続ける想定外の例外を記録に残すモジュール（report_unexpected）
     "crashlog": {
         "launcher",
         "analysis",
         "cli",
+        "nativecheck",
         "backend",
         "workers",
         "formsave",
@@ -649,7 +650,7 @@ def test_screen_imports_are_found():
 # 使う側が同じ文の組み立てを持たないこと（重ならないこと）なので、層でなくモジュールで数える（画面の判断とコマンドライン
 # の判断は、どちらも表示の判断の層にある）
 WORDING_SINGLE_USER = {
-    # 注記の文は、解析の結果の値から文を作るので、文の組み立ての層に置くと決めた（回帰テストの記録と、測定の
+    # 注記の文は、解析の結果の値から文を作るので、文の組み立ての層に置く（回帰テストの記録と、測定の
     # スクリプトも使う）
     "note_text": "解析の結果の注記の文",
 }
@@ -834,7 +835,7 @@ def test_patched_names_are_not_copied():
     黙って効かなくなる）"""
     modules = {p.stem for p in SRC.glob("*.py")}
     names = patched_names(TESTS, modules)
-    # 集め方が働いていること（数えたときは55か所）
+    # 集め方が働いていること
     assert len(names) > 40
     assert patch_copies(SRC, TESTS, names) == []
 
@@ -1020,7 +1021,7 @@ def missing_refs(src: Path, others: list[Path]) -> tuple[int, list[str]]:
 def test_module_references_exist():
     """src・tests・tools の「モジュール.名前」の名前と、from … import で取り込む名前が、そのモジュールにある"""
     count, problems = missing_refs(SRC, [TESTS, TESTS.parent / "tools"])
-    assert count > 1000  # 集め方が働いていること（数えたときは1,452か所）
+    assert count > 1000  # 集め方が働いていること
     assert problems == []
 
 
@@ -1452,7 +1453,7 @@ def test_same_texts_finds_copies(tmp_path):
     )
 
 
-# ---- docs/23 の構成の表と src のモジュールを一致させる
+# ---- 仕様の文書（DOCS_TABLE）の構成の表と src のモジュールを一致させる
 # モジュールを足したり分けたりしたときに表を直し忘れると、読む人が、ないモジュールを探したり、あるモジュールの役目を
 # 知らずにいたりする。
 
@@ -1462,8 +1463,8 @@ TABLE_MODULE = re.compile(r"`src/sumikeshi_studio/([^`]+\.py)`")
 
 
 def table_modules(text: str) -> list[str] | None:
-    """docs/23 の「## 2. 構成」の節の表の1列目にある src/sumikeshi_studio の .py の、パッケージからの位置（表の順）。
-    2列目の文の中と、節の外の参照は数えない。節がなければ None"""
+    """仕様の文書（DOCS_TABLE）の「## 2. 構成」の節の表の1列目にある src/sumikeshi_studio の .py の、パッケージからの
+    位置（表の順）。2列目の文の中と、節の外の参照は数えない。節がなければ None"""
     section = TABLE_SECTION.search(text)
     if section is None:
         return None
@@ -1476,7 +1477,7 @@ def table_modules(text: str) -> list[str] | None:
 
 
 def module_table_gaps(text: str, src: Path) -> list[str]:
-    """src の .py と docs/23 の構成の表の、片方にしかないものと、表に2回以上あるものの一覧"""
+    """src の .py と仕様の文書（DOCS_TABLE）の構成の表の、片方にしかないものと、表に2回以上あるものの一覧"""
     names = table_modules(text)
     if names is None:
         return ["docs/23-spec.md に「## 2. 構成」の節が見つかりません"]
@@ -1503,7 +1504,7 @@ def module_table_gaps(text: str, src: Path) -> list[str]:
     reason="仕様の文書（docs/23-spec.md）がない環境では確かめない",
 )
 def test_docs_module_table_matches_src():
-    """docs/23-spec.md の「2. 構成」の表に、src のモジュールがちょうど1回ずつある"""
+    """仕様の文書（DOCS_TABLE）の「2. 構成」の表に、src のモジュールがちょうど1回ずつある"""
     assert module_table_gaps(DOCS_TABLE.read_text("utf-8"), SRC) == []
 
 
@@ -1645,7 +1646,7 @@ def japanese_outside_texts(src: Path, keep: dict[str, str]) -> list[str]:
     return problems
 
 
-# 画面とコマンドラインの文の、日本語と英語の組を書き出したもの（文の持ち方を変える前の組）
+# 画面とコマンドラインの文の、日本語と英語の組を書き出したもの
 TEXTS_SNAPSHOT = TESTS / "data" / "texts_snapshot.json"
 
 
@@ -1783,8 +1784,7 @@ def text_reference_problems(src: Path) -> list[str]:
 
 def test_texts_are_same_as_snapshot():
     """画面とコマンドラインの文（日本語と英語の組）は、書き出した組（tests/data/texts_snapshot.json）と1文字も
-    違わない。文の持ち方を変えたとき（文に名前を付けて、texts.py に日本語と英語を定義する形にしたとき）に、文が
-    変わっていないことを確かめる。文を変えたときは、この組も直す"""
+    違わない。文の持ち方を変えても、出る文が変わらないことを確かめる。文を変えたときは、この組も直す"""
     rows = json.loads(TEXTS_SNAPSHOT.read_text("utf-8"))
     snapshot = {
         (r["ja"], tuple(r["en"]) if isinstance(r["en"], list) else r["en"])
@@ -1881,14 +1881,14 @@ def test_japanese_outside_texts_finds_texts(tmp_path):
 
 
 def test_sources_start_with_copyright_and_license():
-    """ソース（.py・.ps1・.bat）の先頭に、著作権とライセンス（SPDX の形）の2行がある（ファイルが1つだけ写されて使われても、
-    作者とライセンスがわかるように）。.bat は「@echo off」の次の行から"""
+    """ソース（.py・.ps1・.bat・.c）の先頭に、著作権とライセンス（SPDX の形）の2行がある（ファイルが1つだけ写されて使われ
+    ても、作者とライセンスがわかるように）。.bat は「@echo off」の次の行から。.c は「/* … */」の形"""
     root = SRC.parents[1]
     missing = []
-    for folder in ("src", "tools", "tests", "windows"):
+    for folder in ("src", "tools", "tests", "packaging"):
         for path in sorted((root / folder).rglob("*")):
             if (
-                path.suffix not in (".py", ".ps1", ".bat")
+                path.suffix not in (".py", ".ps1", ".bat", ".c")
                 or "__pycache__" in path.parts
             ):
                 continue
@@ -1899,7 +1899,9 @@ def test_sources_start_with_copyright_and_license():
             ).splitlines()
             bat = path.suffix == ".bat"
             head = lines[1:3] if bat else lines[:2]
-            prefix = "rem " if bat else "# "
-            if head != [prefix + s for s in LICENSE_HEADER]:
+            prefix, suffix = {".bat": ("rem ", ""), ".c": ("/* ", " */")}.get(
+                path.suffix, ("# ", "")
+            )
+            if head != [prefix + s + suffix for s in LICENSE_HEADER]:
                 missing.append(path.relative_to(root).as_posix())
     assert missing == []

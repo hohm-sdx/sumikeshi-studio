@@ -14,9 +14,11 @@ import json
 import os
 import tempfile
 import time
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
-from . import crashlog, formstore, i18n, prefsini
+from . import crashlog, datadir, formstore, i18n, nativecheck, prefsini, version
 
 FORMS_FOLDER_KEY = "forms/folder"  # 起動の画面で指定した様式のフォルダ
 # この端末で使わない様式の識別子の一覧。使う様式ではなく使わない様式の一覧にするのは、
@@ -27,8 +29,11 @@ OPEN_FOLDER_KEY = "folders/open"  # 最後に開いたときに見ていた場�
 OUTPUT_FOLDER_KEY = "folders/output"  # 最後に出力したフォルダ
 # 起動の画面で選んだ画面の言語（ja・en）。選んでいなければ書かず、Windows の表示の言語に合わせる
 LANGUAGE_KEY = "ui/language"
-# すべてのユーザー向けの導入で、最初の起動でサンプルの様式を入れるかを尋ねた（尋ねなかったが様式があったときも書く）
+# 導入したアプリで、最初の起動でサンプルの様式を入れるかを尋ねた（尋ねなかったが様式があったときも書く）
 SAMPLES_OFFERED_KEY = "setup/samples_offered"
+# 起動のときの部品の確認を、この利用者が通ったインストール（version.install_stamp）。今のインストールと違えば、
+# 部品の確認の上限を長くする（新しく置いた部品は、スマート アプリ コントロールの判定に時間がかかるため）
+PARTS_CHECKED_KEY = "setup/parts_checked"
 # ウィンドウの大きさと最大化の状態（Qt の saveGeometry のバイト列を Base64 にした文字列）
 EDITOR_GEOMETRY_KEY = "windows/form_editor"  # 範囲を描く画面
 FORMS_WINDOW_GEOMETRY_KEY = "windows/forms_window"  # 様式の画面
@@ -46,8 +51,9 @@ KINDS = {
     FORMS_WINDOW_GEOMETRY_KEY: BYTES,
 }
 
-# 設定のフォルダの名前（Qt のアプリケーションの名前にも使う）
-SETTINGS_NAME = "SumikeshiStudio"
+# Qt のアプリケーションの名前。ZIP の版の設定のフォルダの名前と同じ（設定のフォルダの名前は、導入の種類で決める。
+# datadir.dir_name）
+SETTINGS_NAME = datadir.DATA_DIR_NAME
 FILE_NAME = "settings.json"
 # 前のバージョンの設定のファイル（Qt の QSettings が書いた）
 INI_NAME = "SumikeshiStudio.ini"
@@ -59,9 +65,14 @@ WRITE_WAIT = 0.05
 
 def path() -> Path:
     """設定のファイル。Windows では %APPDATA%\\SumikeshiStudio\\settings.json（導入とアンインストールのスクリプトと同じ
-    決め方）。APPDATA がなければ ~/.config/SumikeshiStudio/settings.json"""
+    決め方。パッケージのアプリでは、フォルダの名前が datadir.PACKAGED_DIR_NAME）。APPDATA がなければ
+    ~/.config/SumikeshiStudio/settings.json"""
     base = os.environ.get("APPDATA")
-    return (Path(base) if base else Path.home() / ".config") / SETTINGS_NAME / FILE_NAME
+    return (
+        (Path(base) if base else Path.home() / ".config")
+        / datadir.dir_name()
+        / FILE_NAME
+    )
 
 
 def ini_path() -> Path:
@@ -196,13 +207,34 @@ def save_language(lang: str) -> None:
 
 
 def samples_offered() -> bool:
-    """すべてのユーザー向けの導入で、最初の起動のサンプルの様式の問いを済ませたか"""
+    """導入したアプリで、最初の起動のサンプルの様式の問いを済ませたか"""
     return value(SAMPLES_OFFERED_KEY) is True
 
 
 def set_samples_offered() -> None:
     """最初の起動のサンプルの様式の問いを済ませたことを覚える（次の起動からは尋ねない）"""
     set_value(SAMPLES_OFFERED_KEY, True)
+
+
+def parts_checked() -> str | None:
+    """起動のときの部品の確認を、この利用者が通ったインストール（version.install_stamp。通っていなければ None）"""
+    stamp = value(PARTS_CHECKED_KEY)
+    return stamp if isinstance(stamp, str) else None
+
+
+def set_parts_checked(stamp: str) -> None:
+    """起動のときの部品の確認を、インストール stamp で通ったことを覚える"""
+    set_value(PARTS_CHECKED_KEY, stamp)
+
+
+def part_check_plan() -> tuple[float, Callable[[], None] | None]:
+    """起動のときの部品の確認の上限と、通ったときに覚える処理。この利用者が今のインストール（version.install_stamp）の
+    部品の確認を通る前は FIRST_START_LIMIT 秒で、通ったらそのインストールを覚える。通った後は STARTUP_LIMIT 秒で、
+    覚える処理はない（設定のファイルに書くので、画面では、覚える処理を画面のスレッドで動かす）"""
+    stamp = version.install_stamp()
+    if parts_checked() == stamp:
+        return nativecheck.STARTUP_LIMIT, None
+    return nativecheck.FIRST_START_LIMIT, partial(set_parts_checked, stamp)
 
 
 def remembered_folder(key: str) -> str:

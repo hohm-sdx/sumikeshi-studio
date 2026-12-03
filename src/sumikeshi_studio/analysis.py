@@ -103,7 +103,7 @@ def configure(threads: int) -> None:
     if (reason := winjob.limit_memory()) and sys.platform == "win32":
         crashlog.write(f"memory limit: {reason}")
     # コマンドラインから出力するとき、コンソールの Ctrl+C は同じコンソールの解析のプロセスにも届く。止めるかどうかは
-    # 呼んだプロセスが決める（解析のプロセスが先に終わると、解析中のページが「途中で終了しました」になるため）
+    # 呼んだプロセスが決める（解析のプロセスが先に終わると、解析中のページが「異常終了しました」になるため）
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     ocr.THREADS = threads
 

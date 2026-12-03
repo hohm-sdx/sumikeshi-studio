@@ -65,9 +65,9 @@
   "en": "Loading OCR and other components. The selected files open when preparation is finished"
  },
  {
-  "ja": "OCR のモデルのファイルがありません（{path}）。ツールをインストールし直してください。",
+  "ja": "OCR のモデルのファイルがありません（{path}）。墨消しスタジオをインストールし直してください。",
   "context": "",
-  "en": "The OCR model file is missing ({path}). Reinstall the tool."
+  "en": "The OCR model file is missing ({path}). Reinstall Sumikeshi Studio."
  },
  {
   "ja": "PDF の{page}ページ目を読めません: {name}",
@@ -110,40 +110,19 @@
   "en": "Shift+drag a corner of a frame"
  },
  {
-  "ja": "Windows ではないため、確かめません",
+  "ja": "Windows がアプリの部品を確かめています…",
   "context": "",
-  "en": "Not checked, because this is not Windows"
+  "en": "Windows is checking the components of Sumikeshi Studio…"
  },
  {
-  "ja": "Windows に止められた部品（{count}個）を、読み込み直しています（{attempt}回目）…",
+  "ja": "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）により、部品の読み込みが止められました。少し待ってから、墨消しスタジオを起動し直してください。",
   "context": "",
-  "en": [
-   "Retrying {count} component blocked by Windows (attempt {attempt})…",
-   "Retrying {count} components blocked by Windows (attempt {attempt})…"
-  ]
+  "en": "Windows Smart App Control (or your organization's application control) blocked the loading of components of Sumikeshi Studio. Wait a moment, and then start the app again."
  },
  {
-  "ja": "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールが使う次の部品を止めました。このままでは、ツールは起動しないか、途中で止まります。",
+  "ja": "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）により、部品の読み込みが止められました。数分たってから墨消しスタジオを起動し直すと、読み込めるようになる場合があります。",
   "context": "",
-  "en": "Windows Smart App Control (or your organization's application control) blocked the following components that the tool uses. As it is, the tool will not start or will stop partway."
- },
- {
-  "ja": "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品を止めました。配布用パッケージの ZIP を展開して install.bat を実行すると、止められた部品の名前が出ます。",
-  "context": "",
-  "en": "Windows Smart App Control (or your organization's application control) blocked a component of the tool. Extract the ZIP of the package and run install.bat to see the names of the blocked components."
- },
- {
-  "ja": "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（{names}）を止めました。",
-  "context": "",
-  "en": [
-   "Windows Smart App Control (or your organization's application control) blocked a component of the tool ({names}).",
-   "Windows Smart App Control (or your organization's application control) blocked components of the tool ({names})."
-  ]
- },
- {
-  "ja": "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（{name}）を止めました。配布用パッケージの ZIP を展開して install.bat を実行すると、止められた部品の名前が出ます。",
-  "context": "",
-  "en": "Windows Smart App Control (or your organization's application control) blocked a component of the tool ({name}). Extract the ZIP of the package and run install.bat to see the names of the blocked components."
+  "en": "Windows Smart App Control (or your organization's application control) blocked the loading of components of Sumikeshi Studio. If you wait a few minutes and then start the app again, they may load."
  },
  {
   "ja": "[{index}／{total}] {name}（{count}ページ）",
@@ -152,11 +131,6 @@
    "[{index}/{total}] {name} ({count} page)",
    "[{index}/{total}] {name} ({count} pages)"
   ]
- },
- {
-  "ja": "{blocked}\n（{error}）",
-  "context": "",
-  "en": "{blocked}\n({error})"
  },
  {
   "ja": "{count}件のうち{used}件を使います。",
@@ -253,11 +227,6 @@
   "en": "{label}: counting…"
  },
  {
-  "ja": "{library}：{file}",
-  "context": "",
-  "en": "{library}: {file}"
- },
- {
   "ja": "{mark} {name} → {out}　墨消しした範囲：{count}か所",
   "context": "",
   "en": [
@@ -322,7 +291,7 @@
   "en": "Specify a value after {option}."
  },
  {
-  "ja": "{pages}ページ目の解析で、解析のプロセスが途中で終了しました。",
+  "ja": "{pages}ページ目の解析中に、解析のプロセスが異常終了しました。",
   "context": "",
   "en": "Pages on which the analysis process ended unexpectedly: {pages}."
  },
@@ -740,11 +709,6 @@
   "en": "This image does not have enough features for alignment ({inliers} feature points matched the original image; {needed} or more are needed). The form is not saved. Make the erase areas smaller, or register the form from another page."
  },
  {
-  "ja": "この画面のスクリーンショットを撮っておくと、原因の調査に役立つ場合があります。",
-  "context": "",
-  "en": "A screenshot of this window may help investigate the cause."
- },
- {
   "ja": "この種類のファイルは開けません: {name}",
   "context": "",
   "en": "This type of file cannot be opened: {name}"
@@ -753,11 +717,6 @@
   "ja": "この範囲を削除",
   "context": "",
   "en": "Delete this area"
- },
- {
-  "ja": "しばらく待ってから install.bat をもう一度実行すると、インストールできることがあります。",
-  "context": "",
-  "en": "If you wait a while and run install.bat again, setup may succeed."
  },
  {
   "ja": "すべて",
@@ -875,11 +834,6 @@
   "en": "Use default without copying"
  },
  {
-  "ja": "サンプルの様式は入れませんでした。あとで入れるときは、様式のフォルダに様式がない状態で、起動の画面の「サンプルの様式を入れる」を押してください。",
-  "context": "",
-  "en": "The sample forms were not added. To add them later, click \"Add sample forms\" on the start screen while the forms folder has no forms."
- },
- {
   "ja": "サンプルの様式を入れています…",
   "context": "",
   "en": "Adding the sample forms…"
@@ -888,11 +842,6 @@
   "ja": "サンプルの様式を入れられませんでした。途中まで入れた様式は削除しました。",
   "context": "",
   "en": "Could not add the sample forms. The forms that had been added were deleted."
- },
- {
-  "ja": "サンプルの様式を入れられませんでした（{error}）。途中まで入れた様式は削除しました。インストールは続けます。",
-  "context": "",
-  "en": "Could not add the sample forms ({error}). The forms that had been added were deleted. Setup continues."
  },
  {
   "ja": "サンプルの様式を入れる",
@@ -918,11 +867,6 @@
   "ja": "チェックを外す",
   "context": "",
   "en": "Uncheck"
- },
- {
-  "ja": "ツールの部品は、すべて読み込めました。",
-  "context": "",
-  "en": "All components of the tool could be loaded."
  },
  {
   "ja": "バージョン {version}",
@@ -1138,9 +1082,9 @@
   "en": "For usage, add --help."
  },
  {
-  "ja": "使い方：sumikeshi-cli.bat <入力のファイル・フォルダ> … --out <出力のフォルダ> [--depth <数> | --recursive] [--overwrite] [--forms <様式のフォルダ>] [--language ja|en]\nスキャンした帳票の PDF・画像を、画面を出さずに解析し、様式で決めた欄を墨消しした PDF（元の名前_redacted.pdf）を出力します。\n　　<入力のファイル・フォルダ>　PDF・画像のファイルか、フォルダ（フォルダは、直下の PDF・画像を開きます）\n　　--out <フォルダ>、-o <フォルダ>　出力先のフォルダ（あるフォルダを指定します）\n　　--depth <数>　フォルダのサブフォルダの中も、その深さまで開きます（0 は直下だけ、1 は1つ下のフォルダまで）。出力先には、フォルダからの相対パスのフォルダを作ります\n　　--recursive　フォルダのサブフォルダの中も、すべての深さまで開きます（--depth と一緒には使えません）\n　　--overwrite　出力先に同じ名前のファイルがあっても上書きします\n　　--forms <フォルダ>　使う様式のフォルダ（省くと、起動の画面で選んだ様式のフォルダ）\n　　--language ja|en　文の言語（省くと、画面と同じ言語）\n　　--help、-h　この使い方を出します\n確かめるべきページ（⚠ 要確認・⚠ 向き・様式不明・墨消しなし・✕ 処理できません）のあるファイルも出力し、そのページを知らせます。出力した後に、そのページを確かめてください。\n終了の番号：0 すべてのファイルを出力した、1 出力しなかったファイルがある、2 処理を始められなかった、3 途中で止めた",
+  "ja": "使い方：{program} <入力のファイル・フォルダ> … --out <出力のフォルダ> [--depth <数> | --recursive] [--overwrite] [--forms <様式のフォルダ>] [--language ja|en]\nスキャンした帳票の PDF・画像を、画面を出さずに解析し、様式で決めた欄を墨消しした PDF（元の名前_redacted.pdf）を出力します。\n　　<入力のファイル・フォルダ>　PDF・画像のファイルか、フォルダ（フォルダは、直下の PDF・画像を開きます）\n　　--out <フォルダ>、-o <フォルダ>　出力先のフォルダ（あるフォルダを指定します）\n　　--depth <数>　フォルダのサブフォルダの中も、その深さまで開きます（0 は直下だけ、1 は1つ下のフォルダまで）。出力先には、フォルダからの相対パスのフォルダを作ります\n　　--recursive　フォルダのサブフォルダの中も、すべての深さまで開きます（--depth と一緒には使えません）\n　　--overwrite　出力先に同じ名前のファイルがあっても上書きします\n　　--forms <フォルダ>　使う様式のフォルダ（省くと、起動の画面で選んだ様式のフォルダ）\n　　--language ja|en　文の言語（省くと、画面と同じ言語）\n　　--help、-h　この使い方を出します\n確かめるべきページ（⚠ 要確認・⚠ 向き・様式不明・墨消しなし・✕ 処理できません）のあるファイルも出力し、そのページを知らせます。出力した後に、そのページを確かめてください。ただし、あるページの解析中に解析のプロセスが異常終了したときは、そのページを含むファイルを出力しません。\n終了の番号：0 すべてのファイルを出力した、1 出力しなかったファイルがある、2 処理を始められなかった、3 途中で止めた",
   "context": "",
-  "en": "Usage: sumikeshi-cli.bat <input files or folders> ... --out <output folder> [--depth <number> | --recursive] [--overwrite] [--forms <forms folder>] [--language ja|en]\nAnalyzes scanned PDF and image files of documents without the screen, and exports PDFs in which the fields defined in the forms are redacted (original name_redacted.pdf).\n    <input files or folders>  PDF or image files, or folders (for a folder, the PDF and image files directly in it are opened)\n    --out <folder>, -o <folder>  Output folder (an existing folder)\n    --depth <number>  Also open the subfolders of the folders, down to this depth (0 is the folder only, 1 is down to 1 subfolder level). In the output folder, folders are created with the paths relative to the opened folders\n    --recursive  Also open the subfolders of the folders, at all depths (cannot be used with --depth)\n    --overwrite  Overwrite a file with the same name in the output folder\n    --forms <folder>  Forms folder to use (if omitted, the forms folder selected on the start screen)\n    --language ja|en  Language of the messages (if omitted, the same language as the screen)\n    --help, -h  Show this usage\nFiles with pages to check (⚠ Review, ⚠ Orientation, Unknown form, No redaction, ✕ Failed) are also exported, and those pages are listed. Check those pages after the export.\nExit codes: 0 all files were exported, 1 some files were not exported, 2 processing could not start, 3 stopped partway"
+  "en": "Usage: {program} <input files or folders> ... --out <output folder> [--depth <number> | --recursive] [--overwrite] [--forms <forms folder>] [--language ja|en]\nAnalyzes scanned PDF and image files of documents without the screen, and exports PDFs in which the fields defined in the forms are redacted (original name_redacted.pdf).\n    <input files or folders>  PDF or image files, or folders (for a folder, the PDF and image files directly in it are opened)\n    --out <folder>, -o <folder>  Output folder (an existing folder)\n    --depth <number>  Also open the subfolders of the folders, down to this depth (0 is the folder only, 1 is down to 1 subfolder level). In the output folder, folders are created with the paths relative to the opened folders\n    --recursive  Also open the subfolders of the folders, at all depths (cannot be used with --depth)\n    --overwrite  Overwrite a file with the same name in the output folder\n    --forms <folder>  Forms folder to use (if omitted, the forms folder selected on the start screen)\n    --language ja|en  Language of the messages (if omitted, the same language as the screen)\n    --help, -h  Show this usage\nFiles with pages to check (⚠ Review, ⚠ Orientation, Unknown form, No redaction, ✕ Failed) are also exported, and those pages are listed. Check those pages after the export. However, if the analysis process ends unexpectedly while analyzing a page, the file that contains the page is not exported.\nExit codes: 0 all files were exported, 1 some files were not exported, 2 processing could not start, 3 stopped partway"
  },
  {
   "ja": "使う",
@@ -1168,7 +1112,7 @@
   "en": "Save"
  },
  {
-  "ja": "保存したツール：{version}",
+  "ja": "保存したバージョン：{version}",
   "context": "",
   "en": "Saved with: {version}"
  },
@@ -1433,11 +1377,6 @@
   "en": "Deleted (not exported)"
  },
  {
-  "ja": "前のインストールは、そのままです。",
-  "context": "",
-  "en": "The previous installation is unchanged."
- },
- {
   "ja": "前のフォルダの様式を、選んだフォルダにコピーしますか？",
   "context": "",
   "en": "Copy the forms in the previous folder to the selected folder?"
@@ -1458,9 +1397,9 @@
   "en": "Go to the previous or next page"
  },
  {
-  "ja": "前回の起動で、ツールが閉じる操作をしないまま終わりました（ウィンドウが急に消えた場合など）。\n記録：{path}\nこの記録は、原因の調査に役立つ場合があります。",
+  "ja": "前回の起動で、アプリが閉じる操作をしないまま終了しました（ウィンドウが急に消えた場合など）。\n記録：{path}\nこの記録は、原因の調査に役立つ場合があります。",
   "context": "",
-  "en": "The last time the tool was started, it ended without being closed (for example, the window suddenly disappeared).\nLog: {path}\nThis record may help investigate the cause."
+  "en": "The last time Sumikeshi Studio was started, it ended without being closed (for example, the window suddenly disappeared).\nLog: {path}\nThis record may help investigate the cause."
  },
  {
   "ja": "動かす",
@@ -1596,6 +1535,11 @@
   "en": "Sumikeshi Studio"
  },
  {
+  "ja": "墨消しスタジオを閉じる",
+  "context": "",
+  "en": "Close Sumikeshi Studio"
+ },
+ {
   "ja": "墨消し済みのPDFを{count}件除きました",
   "context": "",
   "en": [
@@ -1642,16 +1586,6 @@
   "en": "is too large (the limit is {limit} pixels per side)"
  },
  {
-  "ja": "尋ねているあいだに様式のフォルダ（{folder}）に様式が保存されたため、サンプルの様式は入れませんでした。",
-  "context": "",
-  "en": "The sample forms were not added because forms were saved to the forms folder ({folder}) while you were being asked."
- },
- {
-  "ja": "少し待ってから、ツールを起動し直してください。",
-  "context": "",
-  "en": "Wait a moment, and then start the tool again."
- },
- {
   "ja": "左に90度回す",
   "context": "",
   "en": "Rotate left 90°"
@@ -1683,11 +1617,6 @@
   "ja": "帳票：{form}",
   "context": "",
   "en": "Form: {form}"
- },
- {
-  "ja": "引数（{arguments}）が決まりに合わないため、サンプルの様式は入れませんでした。--samples は y か n にしてください。",
-  "context": "",
-  "en": "The sample forms were not added because the arguments ({arguments}) are not valid. Use y or n for --samples."
  },
  {
   "ja": "想定していないエラーが起きました（{kind}）。",
@@ -1725,14 +1654,14 @@
   "en": "How to use"
  },
  {
-  "ja": "新しいバージョンのツールで保存された様式です。編集するには、ツールを新しいバージョンに更新してください。",
+  "ja": "新しいバージョンの墨消しスタジオで保存された様式です。編集するには、墨消しスタジオを新しいバージョンに更新してください。",
   "context": "",
-  "en": "This form was saved with a newer version of the tool. To edit it, update the tool to the newer version."
+  "en": "This form was saved with a newer version of Sumikeshi Studio. To edit it, update the app to the newer version."
  },
  {
-  "ja": "新しいバージョンのツールで保存された様式です（フォーマットの番号 {format}）。ツールを新しいバージョンに更新してください。",
+  "ja": "新しいバージョンの墨消しスタジオで保存された様式です（フォーマットの番号 {format}）。墨消しスタジオを新しいバージョンに更新してください。",
   "context": "",
-  "en": "This form was saved with a newer version of the tool (format number {format}). Update the tool to the newer version."
+  "en": "This form was saved with a newer version of Sumikeshi Studio (format number {format}). Update the app to the newer version."
  },
  {
   "ja": "新しいページで、次の範囲の枠の線が見つかりませんでした：{names}。「枠の線」の列を確かめてください。",
@@ -1807,11 +1736,6 @@
   "ja": "既定の場所：{default}。今のフォルダ（{current}）の様式は消えませんが、この PC では使わなくなります。",
   "context": "",
   "en": "Default location: {default}. The forms in the current folder ({current}) are not deleted, but they will no longer be used on this PC."
- },
- {
-  "ja": "既定の様式のフォルダ（{folder}）を読めないため、サンプルの様式は入れませんでした（{error}）。インストールは続けます。",
-  "context": "",
-  "en": "The sample forms were not added because the default forms folder ({folder}) could not be read ({error}). Setup continues."
  },
  {
   "ja": "未表示",
@@ -1967,24 +1891,9 @@
   "en": "Added the sample forms to the forms folder ({folder})"
  },
  {
-  "ja": "様式のフォルダ（{folder}）に、サンプルの様式を入れました：{names}",
-  "context": "",
-  "en": "Added the sample forms to the forms folder ({folder}): {names}"
- },
- {
-  "ja": "様式のフォルダ（{folder}）に様式がありません。サンプルとして、国税庁の様式（{names}）を入れますか？ 入れるときは Y、入れないときは N を入力して Enter を押してください（何も入力せずに Enter を押すと入れます）。[Y/n]",
-  "context": "",
-  "en": "The forms folder ({folder}) has no forms. Add the National Tax Agency forms ({names}) as samples? Type Y to add them or N not to add them, and then press Enter (press Enter without typing anything to add them). [Y/n]"
- },
- {
   "ja": "様式のフォルダ（{folder}）に様式がありません。サンプルとして、次の国税庁の様式を入れますか？",
   "context": "",
   "en": "The forms folder ({folder}) has no forms. Add the following National Tax Agency forms as samples?"
- },
- {
-  "ja": "様式のフォルダ（{folder}）に様式があるため、サンプルの様式は入れません。",
-  "context": "",
-  "en": "The sample forms are not added because the forms folder ({folder}) already has forms."
  },
  {
   "ja": "様式のフォルダ：{folder}",
@@ -2135,14 +2044,6 @@
   "en": "Files cannot be opened because the following forms cannot be read."
  },
  {
-  "ja": "止められた部品を{count}回読み込み直して、ツールの部品をすべて読み込めました（{seconds}）。",
-  "context": "",
-  "en": [
-   "All components of the tool were loaded after {count} retry ({seconds}).",
-   "All components of the tool were loaded after {count} retries ({seconds})."
-  ]
- },
- {
   "ja": "消す範囲{number}",
   "context": "",
   "en": "Erase area {number}"
@@ -2283,12 +2184,22 @@
   "en": "Invalid frame lines (frame) of the areas ({key})"
  },
  {
-  "ja": "約{count}秒",
+  "ja": "終わるまで、そのままお待ちください（最長{count}分）。",
   "context": "",
   "en": [
-   "about {count} second",
-   "about {count} seconds"
+   "Please wait until it finishes (up to {count} minute).",
+   "Please wait until it finishes (up to {count} minutes)."
   ]
+ },
+ {
+  "ja": "終わるまで、ファイルを開くことと、様式の操作はできません。",
+  "context": "",
+  "en": "Until it finishes, you cannot open files or work with forms."
+ },
+ {
+  "ja": "経過 {minutes}分{seconds}秒",
+  "context": "",
+  "en": "Elapsed: {minutes} min {seconds} s"
  },
  {
   "ja": "編集",
@@ -2431,7 +2342,7 @@
   "en": "Analyzing…"
  },
  {
-  "ja": "解析のプロセスが途中で終了しました。",
+  "ja": "解析のプロセスが異常終了しました。",
   "context": "",
   "en": "The analysis process ended unexpectedly."
  },
@@ -2497,11 +2408,6 @@
   "ja": "起動の画面で「様式を編集」を押し、その様式を削除してください（様式のファイルの誤りを修正してもかまいません）。起動の画面で、その様式の「使う」のチェックを外しても、ファイルを開けます。",
   "context": "",
   "en": "On the start screen, click \"Edit forms\" and delete those forms (you may also fix the errors in the form files). You can also open files by unchecking \"Use\" for those forms on the start screen."
- },
- {
-  "ja": "起動の画面で選んだ様式のフォルダ（{folder}）に届かないため、サンプルの様式は入れませんでした（{error}）。インストールは続けます。そのフォルダにつながる状態で様式がなければ、起動の画面の「サンプルの様式を入れる」で入れられます。",
-  "context": "",
-  "en": "The sample forms were not added because the forms folder selected on the start screen ({folder}) could not be reached ({error}). Setup continues. When the folder can be reached and has no forms, you can add them with \"Add sample forms\" on the start screen."
  },
  {
   "ja": "追加 {count}",

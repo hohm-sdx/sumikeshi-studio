@@ -818,7 +818,7 @@ def test_editor_side_scrolls_when_window_is_low(window, tmp_path, monkeypatch):
 
 def test_frame_choice_ignores_wheel(window, tmp_path, monkeypatch):
     """範囲の表の「枠の線」の列の選択は、マウスのホイールでは変わらない（ホイールの操作を受け取らないので、操作は表や
-    右の欄のスクロールになる）。キーボードでは今までどおり変えられ、範囲の枠の線の記録も変わる"""
+    右の欄のスクロールになる）。キーボードでは変えられ、範囲の枠の線の記録も変わる"""
     use_forms_folder(tmp_path)
     dlg = list_dialog(window)
     select(dlg, "nta-fuyou-r9")
@@ -859,7 +859,7 @@ def test_frame_choice_ignores_wheel(window, tmp_path, monkeypatch):
 
 
 def test_delete_from_list(window, tmp_path, monkeypatch):
-    """利用者の様式の削除（読めない様式のファイルも消せる。5.2）"""
+    """利用者の様式の削除（読めない様式のファイルも消せる）"""
     folder = use_forms_folder(tmp_path)
     write_form(folder, "u-0001", "住宅借入金等特別控除申告書", base="nta-hoken-r8")
     (folder / "u-broken.json").write_text("{", encoding="utf-8")

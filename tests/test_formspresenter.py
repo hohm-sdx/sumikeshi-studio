@@ -18,7 +18,6 @@ from sumikeshi_studio import (
     imaging,
     texts,
     tones,
-    wording,
 )
 from sumikeshi_studio.formstore import FolderChoice
 
@@ -109,7 +108,7 @@ def test_load_failed_keeps_folder_only_when_given():
 
 
 def test_launcher_conditions(tmp_path):
-    """起動の画面の、墨消しの画面を開けるか・一覧の下の文・件数の文・準備の状態のラベル"""
+    """起動の画面の、墨消しの画面を開けるか・様式の編集の画面を開けるか・一覧の下の文・件数の文・準備の状態のラベル"""
     install_bundled(tmp_path / "good")
     good = formstore.load(FolderChoice(tmp_path / "good", formstore.ORIGIN_USER))
     blocked = user_folder(tmp_path / "blocked")
@@ -119,6 +118,11 @@ def test_launcher_conditions(tmp_path):
     assert not formspresenter.can_blackout(None, False)  # 読む前
     assert not formspresenter.can_blackout(blocked, False)  # 使う様式を読めない
     assert not formspresenter.can_blackout(broken, False)  # 様式のフォルダを読めない
+    assert formspresenter.can_edit_forms(True, False)
+    # 準備の途中か、準備に失敗した
+    assert not formspresenter.can_edit_forms(False, False)
+    # 様式のフォルダを確かめている・コピーしている
+    assert not formspresenter.can_edit_forms(True, True)
     assert shown(formspresenter.status_message(good, False, None)) == ""
     assert shown(formspresenter.status_message(None, False, None)) == ""
     assert (
@@ -157,6 +161,14 @@ def test_launcher_conditions(tmp_path):
         "準備しています…",
         tones.NEUTRAL,
     )
+    # 部品を止められて起動の準備ができなかったときは、中立の色で「✕」を付けない（理由は起動の画面の中央の枠に出す）
+    assert shown(
+        formspresenter.ready_status(texts.Common.PARTS_BLOCKED_FIRST, False, None, True)
+    ) == ("起動の準備ができませんでした", tones.NEUTRAL)
+    # 止められた部品を読み込み直しているあいだは、部品の確認の枠の見出しと同じ文
+    assert shown(
+        formspresenter.ready_status(None, False, texts.Common.PARTS_CHECKING)
+    ) == ("Windows がアプリの部品を確かめています…", tones.NEUTRAL)
 
 
 def test_no_forms_notice(tmp_path):
@@ -201,7 +213,7 @@ def test_no_forms_notice(tmp_path):
 
 def test_list_actions(tmp_path):
     """様式の一覧のボタン（編集・置き換え・削除・登録）を押せるかと、一覧の下の文。削除は、配布用パッケージの様式も画面から
-    登録した様式も、読めないファイルもできる。新しいバージョンのツールで保存された様式は、登録のほかは押せない。
+    登録した様式も、読めないファイルもできる。新しいバージョンのアプリで保存された様式は、登録のほかは押せない。
     読み書きの途中は、どれも押せない。出す文がないときと、読み書きの途中の一覧の下の文は None（読み書きの途中は、
     画面の側が一覧の下の文を変えない）"""
     loaded = user_folder(tmp_path)
@@ -245,7 +257,7 @@ def test_list_actions(tmp_path):
         (False,) * 3 + (True,),
         shown(texts.Forms.NEWER_FORM),
     )
-    # 様式のフォルダを読めないときの文は、新しいバージョンのツールで保存した様式の文より先に出す
+    # 様式のフォルダを読めないときの文は、新しいバージョンのアプリで保存した様式の文より先に出す
     broken = formstore.Loaded(error="様式のフォルダを読めません。")
     assert buttons(newer, folder=broken)[1] == "様式のフォルダを読めません。"
     assert (
@@ -270,9 +282,9 @@ def test_pick_page_status():
 
 
 def test_done_with_warnings():
-    assert i18n.render(wording.done_with_warnings("保存しました", ["一", "二"])) == (
-        "保存しました。ただし、次のことができませんでした。\n・一\n・二"
-    )
+    assert i18n.render(
+        formspresenter.done_with_warnings("保存しました", ["一", "二"])
+    ) == ("保存しました。ただし、次のことができませんでした。\n・一\n・二")
 
 
 def test_unclear_text_without_suggestion():
@@ -456,7 +468,7 @@ def test_english_texts(tmp_path):
         shown(formspresenter.status_message(None, True, None))
         == "Reading the forms folder…"
     )
-    assert i18n.render(wording.done_with_warnings("Saved", ["a", "b"])) == (
+    assert i18n.render(formspresenter.done_with_warnings("Saved", ["a", "b"])) == (
         "Saved. However, the following could not be done:\n- a\n- b"
     )
     text = shown(
@@ -670,7 +682,7 @@ def test_form_list_texts(tmp_path):
         == ""
     )
     saved = dataclasses.replace(fuyou, saved_with="0.3.0")
-    assert shown(formspresenter.saved_with_tip(saved)) == "保存したツール：0.3.0"
+    assert shown(formspresenter.saved_with_tip(saved)) == "保存したバージョン：0.3.0"
     assert (
         shown(formspresenter.folder_problem(None)) == "様式のフォルダを読んでいます。"
     )

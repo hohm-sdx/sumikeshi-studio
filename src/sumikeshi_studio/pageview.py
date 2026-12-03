@@ -186,7 +186,7 @@ class PageView(QGraphicsView):
         self.state = state
         if state is None or state.result is None:
             # 部品の書体をコピーし、大きさだけ変える。名前を空にすると、Windows では古いビットマップの書体
-            # （MS Sans Serif）に置き換わり、DirectWrite で扱えずに Qt の警告が出るため（異常終了の記録で確認した）
+            # （MS Sans Serif）に置き換わり、DirectWrite で扱えずに Qt の警告が出るため
             font = QFont(self.font())
             font.setPointSize(14)
             text = self.scene().addText(message, font)

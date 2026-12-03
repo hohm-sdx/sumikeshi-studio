@@ -5,6 +5,7 @@
 import json
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 from conftest import note_shown, shown
@@ -22,6 +23,7 @@ from gui import (
     open_forms_window,
     patch_ask,
     select,
+    settle,
     shiboken6,
     wait,
 )
@@ -57,7 +59,7 @@ def test_launcher_lists_forms_and_remembers_use_here(new_launcher, tmp_path):
     lw = new_launcher()
     assert (
         lw.windowTitle() == texts.Common.APP_NAME.ja
-    )  # ウィンドウの題名はツールの名前
+    )  # ウィンドウの題名はアプリの名前
     # 様式の既定の場所には、配布用パッケージの3様式をコピーしてある（conftest.gui_env。保存の記録がないので、名前の下は空）
     assert [r[0] for r in lw.rows] == ["nta-hoken-r8", "nta-kihai-r8", "nta-fuyou-r9"]
     assert [lw.row_texts(r) for r in range(3)] == [
@@ -155,7 +157,7 @@ def test_unreadable_form_row_shows_name_read_from_file(new_launcher):
     spec = dict(
         base, id="u-newer", name="新しい版で保存した様式", image="u-newer-r1.png"
     )
-    spec["format"] = formstore.FORMAT + 1  # 新しいバージョンのツールで保存した様式
+    spec["format"] = formstore.FORMAT + 1  # 新しいバージョンのアプリで保存した様式
     folder = formstore.default_folder()
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "u-newer.json").write_text(json.dumps(spec, ensure_ascii=False), "utf-8")
@@ -164,7 +166,7 @@ def test_unreadable_form_row_shows_name_read_from_file(new_launcher):
     name, saved, state = lw.row_texts(row)
     assert (name, saved) == ("新しい版で保存した様式", "")
     assert state.startswith(
-        "✕ 読めません（新しいバージョンのツールで保存された様式です"
+        "✕ 読めません（新しいバージョンの墨消しスタジオで保存された様式です"
     )
 
 
@@ -251,20 +253,24 @@ def test_add_samples_button_when_no_forms(new_launcher, tmp_path, monkeypatch):
     assert len(lw.rows) == 3 and not button.isVisibleTo(lw)
 
 
-def test_all_users_first_start_offers_samples(new_launcher, tmp_path, monkeypatch):
-    """すべてのユーザー向けの導入から起動したときだけ、この利用者の最初の起動で、様式がなければサンプルの様式を
-    入れるかを尋ねる。答えにかかわらず、次からは尋ねない。展開した場所で使う形では尋ねない"""
+@pytest.mark.parametrize("kind", [datadir.ALL_USERS, datadir.PER_USER])
+def test_installed_first_start_offers_samples(
+    new_launcher, tmp_path, monkeypatch, kind
+):
+    """すべてのユーザー向けと自分だけの導入から起動したときは、この利用者の最初の起動で、様式がなければサンプルの
+    様式を入れるかを尋ねる。答えにかかわらず、次からは尋ねない。展開した場所で使う形では尋ねない"""
     empty = tmp_path / "空"
     empty.mkdir()
     prefs.set_value(prefs.FORMS_FOLDER_KEY, str(empty))
     asked = record(monkeypatch, "confirm", False)
+    messages = record(monkeypatch, "message")
     monkeypatch.setattr(datadir, "per_user_install", lambda: None)
     lw = (
         new_launcher()
     )  # 起動した直後の after_first_load は、展開した場所で使う形なので何もしない
     lw.qapp.processEvents()
     assert asked == [] and not prefs.samples_offered()
-    monkeypatch.setattr(datadir, "install_kind", lambda: datadir.ALL_USERS)
+    monkeypatch.setattr(datadir, "install_kind", lambda: kind)
     lw.after_first_load()
     assert asked == [
         (
@@ -275,9 +281,34 @@ def test_all_users_first_start_offers_samples(new_launcher, tmp_path, monkeypatc
             {},
         )
     ]
-    assert prefs.samples_offered() and json_names(empty) == []
+    assert prefs.samples_offered() and json_names(empty) == [] and messages == []
     lw.after_first_load()  # 2回目の起動に当たる
     assert len(asked) == 1
+
+
+def test_start_passes_part_check_plan_to_preload(new_launcher, monkeypatch):
+    """起動の画面は、起動の準備に、部品の確認の上限と、通ったときに覚える処理（prefs.part_check_plan）を渡す。覚える
+    処理は、画面のスレッドで動く"""
+    from sumikeshi_studio import nativecheck
+
+    remembered = []
+
+    def remember():
+        remembered.append(threading.current_thread() is threading.main_thread())
+
+    monkeypatch.setattr(
+        prefs, "part_check_plan", lambda: (nativecheck.FIRST_START_LIMIT, remember)
+    )
+    seen = []
+
+    def check(say, **options):
+        seen.append(options["limit"])
+        options["passed"]()
+
+    monkeypatch.setattr(nativecheck, "check_at_start", check)
+    lw = new_launcher()
+    lw.qapp.processEvents()
+    assert seen == [nativecheck.FIRST_START_LIMIT] and remembered == [True]
 
 
 def test_all_users_first_start_with_forms_only_remembers(new_launcher, monkeypatch):
@@ -288,6 +319,24 @@ def test_all_users_first_start_with_forms_only_remembers(new_launcher, monkeypat
     monkeypatch.setattr(datadir, "install_kind", lambda: datadir.ALL_USERS)
     lw.after_first_load()
     assert asked == [] and prefs.samples_offered()
+
+
+def test_packaged_app_first_start_asks_samples(new_launcher, tmp_path, monkeypatch):
+    """パッケージのアプリから起動したときも、この利用者の最初の起動で、様式がなければサンプルの様式を入れるかを尋ねる
+    （Windows が入れるので、利用者ごとの準備を導入のときにできない）。自分だけの導入があるかは知らせない（すべての
+    ユーザー向けの導入と自分だけの導入が混ざったときのお知らせなので）"""
+    empty = tmp_path / "空"
+    empty.mkdir()
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(empty))
+    asked = record(monkeypatch, "confirm", False)
+    messages = record(monkeypatch, "message")
+    folder = r"C:\Users\利用者\AppData\Local\Programs\SumikeshiStudio"
+    monkeypatch.setattr(datadir, "per_user_install", lambda: folder)
+    lw = new_launcher()
+    lw.qapp.processEvents()
+    monkeypatch.setattr(datadir, "install_kind", lambda: datadir.PACKAGED)
+    lw.after_first_load()
+    assert len(asked) == 1 and messages == [] and prefs.samples_offered()
 
 
 def test_all_users_start_tells_per_user_install_exists(new_launcher, monkeypatch):
@@ -445,7 +494,7 @@ def test_copy_failure_keeps_previous_folder(new_launcher, tmp_path, monkeypatch)
 def test_reset_folder_messages(new_launcher, tmp_path, monkeypatch):
     """「既定の場所に戻す」は、1つの確認のメッセージにまとめる：既定の場所に様式があれば、その様式を使うことを示して
     確かめる。既定の場所に様式がなく、今のフォルダに様式があれば、コピーして戻すかを尋ねる。今のフォルダにも様式が
-    なければ、今までの確認のメッセージを出す"""
+    なければ、既定の場所に戻すかだけを尋ねる確認のメッセージを出す"""
     current = tmp_path / "共有"
     install_bundled(current)
     default = formstore.default_folder()
@@ -478,7 +527,7 @@ def test_reset_folder_messages(new_launcher, tmp_path, monkeypatch):
     assert len(confirmed) == 1
     assert prefs.value(prefs.FORMS_FOLDER_KEY) is None
     assert json_names(default) == BUNDLED_JSON and len(lw.rows) == 3
-    # 今のフォルダにも様式がない：今までの確認のメッセージ
+    # 今のフォルダにも様式がない：既定の場所に戻すかだけを尋ねる確認のメッセージ
     empty = tmp_path / "空"
     empty.mkdir()
     for p in default.iterdir():
@@ -545,34 +594,313 @@ def test_launcher_reads_forms_in_background(new_launcher, monkeypatch):
 
 def test_launcher_state_when_preparation_failed(new_launcher):
     """起動の準備に失敗したら、準備の状態のラベルと一覧の下の文で知らせ、開くボタンは押せるままにする（開くときに
-    知らせる）。状態ごとの文と押せるかは、test_formspresenter.py の test_launcher_conditions で確かめる"""
+    知らせる）。「様式を編集」は押せない（様式の編集の画面は、準備で確かめる部品を読み込むため）。状態ごとの文と
+    押せるかは、test_formspresenter.py の test_launcher_conditions で確かめる"""
     lw = new_launcher()
-    lw.session.error = "解析のプロセスを起動できませんでした。"
+    # 失敗したときの Session の状態（Session._preloaded と同じ。_preloaded は失敗のメッセージを出すので使わない）
+    lw.session.ready, lw.session.error = False, "解析のプロセスを起動できませんでした。"
     lw.update_state()
-    text, _ = shown(formspresenter.ready_status(lw.session.error, True))
+    text, _ = shown(formspresenter.ready_status(lw.session.error, False))
     assert (lw.ready_label.text(), lw.ready_label.tone) == (text, widgets.Tone.ERROR)
     assert lw.status.text() == shown(
         formspresenter.status_message(lw.loaded, False, lw.session.error)
     )
     assert lw.open_button.isEnabled()
+    assert not lw.forms_button.isEnabled()
 
 
 def test_launcher_shows_retrying_parts_while_preparing(new_launcher):
     """起動の準備で、止められた部品を読み込み直しているあいだは、準備の状態のラベル（「準備しています…」の所）に、
-    その文を出す。準備が終わったら、今の表示に戻す"""
+    部品の確認の枠の見出しと同じ文を出す。準備が終わったら、今の表示に戻す。準備が終わるまで「様式を編集」は押せない"""
     lw = new_launcher()
+    assert lw.check_frame.isHidden()  # すぐに通った起動では、部品の確認の枠を出さない
     session = lw.session
     session.ready = False
-    session._progress(texts.Common.PARTS_RETRYING(count=2, attempt=3))
+    session._progress(texts.Common.PARTS_CHECKING)
     lw.qapp.processEvents()
-    assert lw.ready_label.text() == (
-        "Windows に止められた部品（2個）を、読み込み直しています（3回目）…"
-    )
+    assert lw.ready_label.text() == "Windows がアプリの部品を確かめています…"
     assert lw.ready_label.tone is widgets.Tone.NEUTRAL
+    assert not lw.forms_button.isEnabled()
     session._preloaded(None)
     lw.qapp.processEvents()
     assert lw.ready_label.text() == "✓ 準備ができました"
     assert session.preparing is None
+    assert lw.forms_button.isEnabled()
+
+
+def held_check(monkeypatch, release: threading.Event, blocked: bool = False):
+    """起動のときの部品の確認を、release が立つまで終わらない確認に置き換える（確かめているあいだの起動の画面を見るため）。
+    blocked なら、上限まで止められたことにして、止められたときの文を返す（passed を呼ばない）"""
+    from sumikeshi_studio import nativecheck
+
+    def check(say, *, limit, passed, **_):
+        say(texts.Common.PARTS_CHECKING)
+        assert release.wait(60)
+        if blocked:
+            return nativecheck.blocked_text(limit)
+        passed()
+        return None
+
+    monkeypatch.setattr(nativecheck, "check_at_start", check)
+
+
+def frame_texts(lw) -> list[str]:
+    frame = lw.check_frame
+    return [frame.heading.text()] + [
+        label.text() for label in frame.lines if not label.isHidden()
+    ]
+
+
+def test_parts_check_locks_launcher_and_shows_frame(gui_env, monkeypatch, tmp_path):
+    """起動してから部品の確認が終わるまでは、言語の欄のほかのボタンと一覧を押せず、ドラッグでも開かない。確認が
+    CHECK_FRAME_SECONDS より長く続いたら、中央に枠（見出し・最長5分（最初の起動）・できない操作・経過の時間・言語の欄）を
+    出す。枠の中の言語の欄で切り替えると、右上の欄も同じ言語になり、部品の確認はやり直さずに、枠と経過の時間を続ける。
+    確認が終わっても、枠は出してから CHECK_FRAME_SECONDS は出し、その後に消して押せるように戻す。最初の起動のサンプルの
+    様式の問いは、確認が終わってから出す"""
+    from PySide6.QtCore import QMimeData, QUrl
+    from PySide6.QtGui import QDragEnterEvent
+
+    _shown, qapp = gui_env
+    monkeypatch.setattr(launcher, "CHECK_FRAME_SECONDS", 0.3)
+    release = threading.Event()
+    held_check(monkeypatch, release)
+    empty = tmp_path / "空"
+    empty.mkdir()
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(empty))
+    monkeypatch.setattr(datadir, "install_kind", lambda: datadir.PER_USER)
+    monkeypatch.setattr(datadir, "per_user_install", lambda: None)
+    asked = record(monkeypatch, "confirm", False)
+    lw = launcher.LauncherWindow()
+    lw.qapp = qapp
+    lw.show()
+    try:
+        wait(lw, lambda: lw.loaded is not None and not lw.loading)
+        assert lw.session.checking and lw.parts_locked()
+        for widget in (
+            lw.open_button,
+            lw.open_folder_button,
+            lw.choose_button,
+            lw.reload_button,
+            lw.samples_button,
+            lw.forms_button,
+            lw.table,
+        ):
+            assert not widget.isEnabled(), widget.objectName()
+        assert lw.language_box.isEnabled()
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(tmp_path / "a.pdf"))])
+        drag = QDragEnterEvent(
+            lw.rect().center().toPointF(),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        lw.dragEnterEvent(drag)
+        assert not drag.isAccepted()
+        wait(lw, lambda: lw.check_frame.isVisible(), sec=10)
+        texts_now = frame_texts(lw)
+        assert texts_now[:3] == [
+            "Windows がアプリの部品を確かめています…",
+            "終わるまで、そのままお待ちください（最長5分）。",
+            "終わるまで、ファイルを開くことと、様式の操作はできません。",
+        ]
+        assert texts_now[3].startswith("経過 0分")
+        assert lw.check_frame.language_box.isEnabled()
+        assert asked == []  # 最初の起動の問いは、確認が終わるまで出さない
+        started = lw.session.check_started
+        # 枠の中の言語の欄で、英語に切り替える
+        frame_box = lw.check_frame.language_box
+        frame_box.setCurrentIndex(frame_box.findData(i18n.EN))
+        wait(lw, lambda: lw.loaded is not None and not lw.loading)
+        assert i18n.language() == i18n.EN
+        assert lw.language_box.currentData() == i18n.EN
+        assert lw.check_frame.language_box.currentData() == i18n.EN
+        assert lw.session.checking and lw.session.check_started == started
+        wait(lw, lambda: lw.check_frame.isVisible(), sec=10)
+        assert frame_texts(lw)[:3] == [
+            "Windows is checking the components of Sumikeshi Studio…",
+            "Please wait until it finishes (up to 5 minutes).",
+            "Until it finishes, you cannot open files or work with forms.",
+        ]
+        assert frame_texts(lw)[3].startswith("Elapsed: 0 min ")
+        release.set()
+        wait(lw, lambda: not lw.session.checking, sec=30)
+        wait(lw, lambda: lw.check_frame.isHidden() and lw.session.ready, sec=30)
+        assert not lw.parts_locked() and lw.open_button.isEnabled()
+        assert lw.choose_button.isEnabled() and lw.table.isEnabled()
+        wait(lw, lambda: asked, sec=10)  # 確認が終わってから、最初の起動の問いを出す
+        assert len(asked) == 1
+    finally:
+        release.set()
+        i18n.set_language(i18n.JA)
+        prefs.save_language(i18n.JA)
+        settle(lw)
+        lw.close()
+
+
+def test_blocked_parts_keep_frame_with_close_button(gui_env, monkeypatch):
+    """上限まで部品を止められたら、別のメッセージの窓を出さず、中央の枠の見出しを「起動の準備ができませんでした」にし、
+    最初の起動の文と、言語の欄・「墨消しスタジオを閉じる」を出したままにする。右上の状態の欄は、中立の色で「✕」を付けない。
+    言語の欄のほかは押せないまま。後から起動したアプリから届いたファイルも開かない。「墨消しスタジオを閉じる」で閉じる"""
+    _shown, qapp = gui_env
+    release = threading.Event()
+    release.set()
+    held_check(monkeypatch, release, blocked=True)
+    critical = []
+    monkeypatch.setattr(
+        launcher.QMessageBox, "critical", lambda *a, **k: critical.append(a)
+    )
+    lw = launcher.LauncherWindow()
+    lw.qapp = qapp
+    lw.show()
+    try:
+        wait(lw, lambda: lw.session.error is not None, sec=30)
+        wait(lw, lambda: lw.loaded is not None and not lw.loading)
+        qapp.processEvents()
+        assert lw.session.blocked and critical == []
+        assert lw.check_frame.isVisible()
+        assert frame_texts(lw) == [
+            "起動の準備ができませんでした",
+            (
+                "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）により、部品の読み込みが"
+                "止められました。数分たってから墨消しスタジオを起動し直すと、読み込めるようになる場合があります。"
+            ),
+        ]
+        assert lw.check_frame.close_button.isVisible()
+        assert lw.check_frame.close_button.text() == "墨消しスタジオを閉じる"
+        assert lw.ready_label.text() == "起動の準備ができませんでした"
+        assert lw.ready_label.tone is widgets.Tone.NEUTRAL
+        # 一覧の下の行には出さない（中央の枠と同じ文を2か所に出さない）
+        assert "起動の準備ができませんでした" not in lw.status.text()
+        assert "部品の読み込みが止められました" not in lw.status.text()
+        assert not lw.open_button.isEnabled() and not lw.forms_button.isEnabled()
+        assert lw.language_box.isEnabled()
+        opened = []
+        monkeypatch.setattr(lw, "open_blackout", lambda paths: opened.append(paths))
+        lw.open_message_files([Path("a.pdf")])
+        assert opened == []
+        lw.check_frame.close_button.click()
+        qapp.processEvents()
+        assert not lw.isVisible()
+    finally:
+        settle(lw)
+        lw.close()
+
+
+def test_files_from_later_start_wait_until_part_check_ends(gui_env, monkeypatch):
+    """部品の確認のあいだに、後から起動したアプリから届いたファイルは、確認が終わってから開く（確認のあいだに開くと、
+    その後に止められたとき、中央の枠と「墨消しスタジオを閉じる」のない墨消しの画面に残るため）"""
+    _shown, qapp = gui_env
+    monkeypatch.setattr(launcher, "MESSAGE_RETRY_MS", 10)
+    release = threading.Event()
+    held_check(monkeypatch, release)
+    lw = launcher.LauncherWindow()
+    lw.qapp = qapp
+    opened = []
+    monkeypatch.setattr(lw, "open_blackout", lambda paths: opened.append(paths))
+    lw.show()
+    try:
+        wait(lw, lambda: lw.loaded is not None and not lw.loading)
+        assert lw.session.checking and not lw.session.blocked
+        lw.open_message_files([Path("a.pdf")])
+        settle(lw)
+        qapp.processEvents()
+        assert opened == []
+        release.set()
+        wait(lw, lambda: opened, sec=30)
+        assert opened == [[Path("a.pdf")]]
+    finally:
+        release.set()
+        settle(lw)
+        lw.close()
+
+
+def first_start_launcher(gui_env, monkeypatch, tmp_path):
+    """自分だけのインストールの最初の起動（様式のフォルダが空）の起動の画面と、サンプルの様式の問いの記録"""
+    _shown, qapp = gui_env
+    empty = tmp_path / "空"
+    empty.mkdir()
+    prefs.set_value(prefs.FORMS_FOLDER_KEY, str(empty))
+    monkeypatch.setattr(datadir, "install_kind", lambda: datadir.PER_USER)
+    monkeypatch.setattr(datadir, "per_user_install", lambda: None)
+    asked = record(monkeypatch, "confirm", True)
+    lw = launcher.LauncherWindow()
+    lw.qapp = qapp
+    return lw, asked
+
+
+def test_blocked_first_start_does_not_ask_samples(gui_env, monkeypatch, tmp_path):
+    """この利用者の最初の起動で、様式の読み込みが部品の確認より先に終わり、部品が上限まで止められたときは、サンプルの様式を
+    入れるかを尋ねず、尋ねた印も書かない（止められたままでは、様式を操作できないため。次の起動で尋ねる）。確認が終わった
+    ことを受けた時点で、起動の画面は止められたことを知っていて、押せない状態のまま（止められた文が先に届く）"""
+    release = threading.Event()
+    held_check(monkeypatch, release, blocked=True)
+    lw, asked = first_start_launcher(gui_env, monkeypatch, tmp_path)
+    locked_at_checked = []
+    lw.session.checked.connect(lambda: locked_at_checked.append(lw.parts_locked()))
+    lw.show()
+    try:
+        wait(lw, lambda: lw.loaded is not None and not lw.loading)
+        assert lw.session.checking and lw.first_start_waiting
+        release.set()
+        wait(lw, lambda: lw.session.error is not None, sec=30)
+        wait(lw, lambda: not lw.session.checking, sec=30)
+        settle(lw)
+        lw.qapp.processEvents()
+        assert lw.session.blocked
+        assert locked_at_checked == [True]
+        assert asked == []
+        assert not prefs.samples_offered()
+        assert frame_texts(lw)[0] == "起動の準備ができませんでした"
+    finally:
+        release.set()
+        settle(lw)
+        lw.close()
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_first_start_asks_samples_after_preparation(
+    gui_env, monkeypatch, tmp_path, blocked
+):
+    """最初の起動の問いは、部品の確認が通っても、起動の準備（解析のプロセスの準備）が終わるまで出さない。準備ができたら
+    出す。確認の後の準備の途中で部品を止められたときは、出さず、尋ねた印も書かない（次の起動で尋ねる）"""
+    from sumikeshi_studio import backend, nativecheck
+
+    release = threading.Event()
+    held_check(monkeypatch, release)
+    prepared = threading.Event()
+    error = nativecheck.blocked_text(nativecheck.FIRST_START_LIMIT) if blocked else None
+
+    def prepare(self):
+        assert prepared.wait(60)
+        return error, False
+
+    monkeypatch.setattr(backend.Preloader, "_prepare", prepare)
+    lw, asked = first_start_launcher(gui_env, monkeypatch, tmp_path)
+    lw.show()
+    try:
+        wait(lw, lambda: lw.loaded is not None and not lw.loading)
+        release.set()
+        wait(lw, lambda: not lw.session.checking, sec=30)
+        settle(lw)
+        lw.qapp.processEvents()
+        assert lw.session.preloading and asked == []
+        prepared.set()
+        wait(lw, lambda: not lw.session.preloading, sec=30)
+        settle(lw)
+        lw.qapp.processEvents()
+        assert lw.session.blocked == blocked
+        if blocked:
+            assert asked == [] and not prefs.samples_offered()
+        else:
+            wait(lw, lambda: asked, sec=10)
+            assert len(asked) == 1 and prefs.samples_offered()
+    finally:
+        release.set()
+        prepared.set()
+        settle(lw)
+        lw.close()
 
 
 def test_launcher_shows_version_and_readiness(new_launcher, tmp_path, monkeypatch):
@@ -680,7 +1008,7 @@ def test_saved_language(gui_env):
 
 
 def test_language_box_is_at_right_end_of_title_row(new_launcher):
-    """言語を選ぶ欄は、上の行（ツールの名前と起動の準備の状態）の右端に、両方の語のラベルと一緒に置く。
+    """言語を選ぶ欄は、上の行（アプリの名前と起動の準備の状態）の右端に、両方の語のラベルと一緒に置く。
     ほかの画面を開いているあいだと、様式のフォルダを読んでいるあいだは押せない"""
     lw = new_launcher()
     assert lw.windowTitle() == "墨消しスタジオ"
@@ -1022,7 +1350,7 @@ def test_blackout_screen_opens_from_launcher_and_returns(new_launcher, files):
 
 
 def test_message_during_dialog_waits_until_closed(new_launcher, files, monkeypatch):
-    """確認のメッセージが開いているあいだに、後から起動したツールから開くファイルの通知が来ても、メッセージを閉じる
+    """確認のメッセージが開いているあいだに、後から起動したアプリから開くファイルの通知が来ても、メッセージを閉じる
     まで開かない。確認の後の操作は、確認の前のファイルに効く"""
     lw = new_launcher()
     lw.open_blackout([files[0]])
@@ -1129,7 +1457,7 @@ def test_closed_screens_are_released(new_launcher, files, tmp_path, monkeypatch)
 def test_files_from_later_start_wait_for_declined_discard(
     new_launcher, files, monkeypatch
 ):
-    """後から起動したツールから届いたファイルは、墨消しの画面に出力していないファイルがあれば、作業を破棄するかを
+    """後から起動したアプリから届いたファイルは、墨消しの画面に出力していないファイルがあれば、作業を破棄するかを
     尋ね、「いいえ」なら開かずに、今のファイルのままにする"""
     lw = new_launcher()
     lw.open_blackout([files[0]])
@@ -1147,3 +1475,18 @@ def test_files_from_later_start_wait_for_declined_discard(
     assert [d.path for d in win.docs] == [files[0]] and lw.child is win
     # 後始末で画面を閉じるとき、作業の破棄の確認に「はい」と答える（「いいえ」のままだと、画面と解析のプロセスが残る）
     answer[0] = QtWidgets.QMessageBox.StandardButton.Yes
+
+
+def test_rechecking_locks_launcher_until_checked(new_launcher):
+    """部品の確認を画面のプロセスの中で確かめ直し始めたら（Session.rechecking。別のプロセスの異常のときなど）、確認の
+    あいだと同じく、言語の欄のほかを押せなくし、枠と経過の時間の時計を動かす。確かめ直す処理が終わったら（checked）、押せる
+    ように戻す"""
+    lw = new_launcher()
+    assert not lw.parts_locked() and lw.open_button.isEnabled()
+    lw.session._rechecking()
+    assert lw.parts_locked() and lw.check_timer.isActive()
+    assert not lw.open_button.isEnabled() and lw.language_box.isEnabled()
+    lw.session._checked()
+    lw.qapp.processEvents()
+    assert not lw.parts_locked() and lw.open_button.isEnabled()
+    assert not lw.check_timer.isActive()

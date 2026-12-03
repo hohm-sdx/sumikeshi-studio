@@ -140,7 +140,7 @@ def test_background_calls_back_on_owner_thread(monkeypatch):
 
 
 def test_session_keeps_threads_until_they_end_and_waits_on_shutdown(monkeypatch):
-    """Session は、起動の準備と出力のスレッドを持ち、終わったものは次に持つときに除く。ツールを終えるときは、動いて
+    """Session は、起動の準備と出力のスレッドを持ち、終わったものは次に持つときに除く。アプリを終えるときは、動いて
     いるスレッドの終わりを待つ（始めていないスレッドは待たない）"""
     session = backend.Session(owner())
     gate = threading.Event()

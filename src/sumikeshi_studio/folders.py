@@ -217,7 +217,7 @@ class Inputs:
     skipped: list[str] = field(default_factory=list)
 
 
-# 深さを選ぶダイアログのために数える時間（秒）と件数の上限。値は Windows の PC で大きなフォルダを測ってから決める
+# 深さを選ぶダイアログのために数える時間（秒）と件数の上限
 COUNT_SECONDS = 10.0
 COUNT_FILES = 10_000
 

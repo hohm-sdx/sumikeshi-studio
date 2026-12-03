@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Hideki Ohmura
 # SPDX-License-Identifier: AGPL-3.0-only
-"""ツールのアイコン：アイコンのファイル（.ico）の形、大きさごとの絵、画面とショートカットでの使い方"""
+"""アプリのアイコン：アイコンのファイル（.ico）の形、大きさごとの絵、画面とショートカットでの使い方"""
 
 import importlib.util
 import struct
@@ -91,7 +91,7 @@ def test_ico_round_trip():
 
 
 def test_app_icon_has_every_size():
-    """ツールの画面のアイコンは、PNG（配布用パッケージの Qt で読める形）を SIZES の大きさで持つ"""
+    """アプリの画面のアイコンは、PNG（配布用パッケージの Qt で読める形）を SIZES の大きさで持つ"""
     QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     icon = appicon.app_icon()
     assert not icon.isNull()
@@ -112,14 +112,39 @@ def test_launcher_sets_icon_and_app_id():
     assert appicon.set_app_id() is False  # Windows のほかでは何もしない
 
 
+def test_packaged_app_does_not_set_app_id(monkeypatch):
+    """パッケージのアプリでは、タスク バーで見分ける名前を自分で付けない（Windows がパッケージのアプリの名前で見分ける）。
+    ほかの導入の種類では APP_ID を付ける"""
+    import ctypes
+    import sys
+    import types
+
+    from sumikeshi_studio import datadir
+
+    calls = []
+    shell32 = types.SimpleNamespace(
+        SetCurrentProcessExplicitAppUserModelID=lambda app_id: calls.append(app_id) or 0
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        ctypes, "windll", types.SimpleNamespace(shell32=shell32), raising=False
+    )
+    monkeypatch.setattr(datadir, "install_kind", lambda: datadir.PACKAGED)
+    assert appicon.set_app_id() is False and calls == []
+    monkeypatch.setattr(datadir, "install_kind", lambda: datadir.ALL_USERS)
+    assert appicon.set_app_id() is True and calls == [appicon.APP_ID]
+
+
 def test_shortcuts_and_app_list_point_to_icon_file():
     """導入で作るショートカットのアイコンと、アプリの一覧の DisplayIcon は、配布用パッケージの中の
-    アイコンのファイル（ツールのパッケージの icons\\sumikeshi-studio.ico）を指す"""
+    アイコンのファイル（アプリのパッケージの icons\\sumikeshi-studio.ico）を指す"""
     rel = "python\\Lib\\site-packages\\sumikeshi_studio\\icons\\sumikeshi-studio.ico"
     assert appicon.ICO_PATH.relative_to(ROOT / "src").as_posix() == (
         "sumikeshi_studio/icons/sumikeshi-studio.ico"
     )
-    install = (ROOT / "windows" / "scripts" / "install.ps1").read_text("utf-8-sig")
+    install = (ROOT / "packaging" / "zip" / "scripts" / "install.ps1").read_text(
+        "utf-8-sig"
+    )
     assert f'$IconFile = "{rel}"' in install
     assert '$Link.IconLocation = "$(Join-Path $Dir $IconFile),0"' in install
     assert '"DisplayIcon"     = "$(Join-Path $Dir $IconFile),0"' in install

@@ -81,7 +81,7 @@ def test_images_of_supported_formats_open(tmp_path, kind):
     assert imaging.render(page).shape == (48, 64, 3)
 
 
-# 別のプロセスで動かす処理：画像を1つ開いて描き、Pillow のツールが使わない部品（WebP・AVIF の読み方の拡張モジュール）を読み込んだ
+# 別のプロセスで動かす処理：画像を1つ開いて描き、Pillow のアプリが使わない部品（WebP・AVIF の読み方の拡張モジュール）を読み込んだ
 # かを書く
 OPEN_WITHOUT_ALL_PLUGINS = """
 import sys
@@ -95,9 +95,9 @@ print(sorted(m for m in ("PIL._webp", "PIL._avif") if m in sys.modules))
 
 def test_opening_images_does_not_load_all_pillow_plugins(tmp_path):
     """JPEG・PNG・TIFF・BMP の画像（拡張子が別の形式のものも）を開いて描いても、Pillow のすべての読み方を読み込まない（PIL._webp・
-    PIL._avif を読み込まない）。Image.open は、開く形式の読み方が読み込まれていないと、すべての読み方を読み込むため（Windows の
-    試験用の PC で、TIFF と BMP を開いたときに、ツールが使わないとした PIL._webp・PIL._avif が読み込まれた）。ほかのテストが Pillow の
-    読み方を読み込んだプロセスと分け、先に開いた画像の読み方が残らないように、画像ごとに別のプロセスで確かめる"""
+    PIL._avif を読み込まない）。Image.open は、開く形式の読み方が読み込まれていないと、すべての読み方を読み込むため。
+    ほかのテストが Pillow の読み方を読み込んだプロセスと分け、先に開いた画像の読み方が残らないように、画像ごとに別の
+    プロセスで確かめる"""
     found = {}
     for kind, suffix in (
         ("JPEG", ".jpg"),
@@ -215,7 +215,7 @@ def test_rotated_pdf_page_is_rendered_turned():
 
 
 def test_form_field_values_are_rendered():
-    """入力欄の値も画像に描く（PyMuPDF と同じ。pypdfium2 は init_forms をしないと描かない）"""
+    """入力欄の値も画像に描く（pypdfium2 は init_forms をしないと描かない）"""
     import numpy as np
 
     (p,) = imaging.open_pages(
@@ -380,7 +380,7 @@ def test_pdf_with_coarse_background_is_drawn_at_least_work_resolution(px, tmp_pa
 
 
 def test_pdf_without_images_is_drawn_at_work_resolution(tmp_path):
-    """画像のない PDF は、作業の解像度（200dpi）で描く（今までと同じ）"""
+    """画像のない PDF は、作業の解像度（200dpi）で描く"""
     path = _write_pdf(
         tmp_path / "text.pdf",
         [
@@ -473,7 +473,8 @@ def test_colorless_pages_are_drawn_gray_with_same_pixels(tmp_path):
 
 def test_colored_pages_are_drawn_rgb_then_gray():
     """色のあるページ（カラーの画像、文字や図形のある PDF）は、gray が None なら RGB で描き、True なら RGB で描いて
-    縮めてからグレーにする（PDFium のグレーの描き方は OpenCV の換算と違うことがあるため、今までと同じ画素にする）"""
+    縮めてからグレーにする（PDFium のグレーの描き方は OpenCV の換算と違うことがあるため、OpenCV で換算した
+    画素にそろえる）"""
     for path in (
         DATA / "公開様式_2026bun_04_232dpi_カラー.png",
         SAMPLES / "2027bun_01.pdf",

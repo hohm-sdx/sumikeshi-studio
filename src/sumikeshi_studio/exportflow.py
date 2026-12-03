@@ -171,7 +171,7 @@ class ExportFlow:
             results,
             problems,
             self.window.docs,
-            worklog.log_dir(),
+            worklog.shown_log_dir(),
             self.too_long,
         )
         result = widgets.ResultDialog(

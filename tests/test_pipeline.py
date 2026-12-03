@@ -388,7 +388,7 @@ def test_tall_digits_at_right_edge_keep_ranges(
 def test_form_registered_with_ranges_inside_frame(reference, tmp_path, monkeypatch):
     """範囲を枠の線より内側に描いて登録した様式でも、登録で範囲を線の中心に合わせる（forms.fit_to_frame）ので、
     欄の左右に寄せて書いた「4」「1」が墨消しの外に残らない（内側に描いたまま保存すると、数字の縦の画を線に選んだり、
-    左右の線の組を記録できずに線を探さなかったりして、数字の一部が残った）"""
+    左右の線の組を記録できずに線を探さなかったりして、数字の一部が残るため）"""
     form = "2027bun_01"
     shift = 4  # 範囲を枠の線より内側に描いた量（画素）
     work, ref_boxes = reference(form)
@@ -1164,7 +1164,7 @@ def test_field_outside_image_keeps_moved_position(tmp_path):
 
 
 def test_failure_in_one_field_keeps_moved_position(analyzed, monkeypatch):
-    """1つの欄で線を探す処理が失敗しても、その欄は移した位置のまま墨消しして要確認にし、ほかの欄は今までどおり。
+    """1つの欄で線を探す処理が失敗しても、その欄は移した位置のまま墨消しして要確認にし、ほかの欄は線を探して合わせる。
     このページは、枠の線が見つからない欄があるページとして罫線の対応に進む。罫線の対応で置いて線が見つかれば
     置き直され、置けなければ、移した位置のまま残る"""
     page, expected = analyzed("2026bun_04")
@@ -1545,7 +1545,7 @@ def test_blank_image_has_no_text_lines():
 
 
 def test_pymupdf_is_not_a_dependency():
-    """ツールは PDF を pypdfium2 で扱い、PyMuPDF（GNU AGPL 3.0）は、ツール本体にも開発用の依存にも入れない。uv.lock に
+    """アプリは PDF を pypdfium2 で扱い、PyMuPDF（GNU AGPL 3.0）は、アプリ本体にも開発用の依存にも入れない。uv.lock に
     PyMuPDF の項目（pymupdf・fitz など）がない"""
     lock = tomllib.loads(
         (Path(__file__).resolve().parents[1] / "uv.lock").read_text("utf-8")

@@ -34,14 +34,17 @@ from sumikeshi_studio import (
     backend,
     cli,
     cliflow,
+    datadir,
     export,
     formstore,
     i18n,
     imaging,
     nativecheck,
     pipeline,
+    prefs,
     review,
     texts,
+    version,
     worklog,
 )
 
@@ -125,12 +128,16 @@ def test_usage_errors(gui_env, out, tmp_path, monkeypatch, capsys):
 
 def test_no_arguments_show_usage(gui_env, monkeypatch, capsys):
     """引数なしで動かすと、--help と同じ使い方を標準エラー出力に出して、番号 2 で終える（入力の渡し忘れ）。
-    使い方の1行目は、配布用パッケージで動かす .bat の名前で始まる（開発の環境で python -m で動かしたときも同じ文）"""
+    使い方の1行目は、配布用パッケージで動かす .bat の名前で始まる（開発の環境で python -m で動かしたときも同じ文）。
+    パッケージのアプリでは、実行の別名の名前（sumikeshi-cli）で始まる"""
     monkeypatch.setenv(i18n.LANGUAGE_ENV, i18n.JA)
     assert cli.run([]) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err.splitlines() == texts.Cli.HELP.ja.splitlines()
+    assert (
+        captured.err.splitlines()
+        == shown(texts.Cli.HELP(program=cliflow.PROGRAM)).splitlines()
+    )
     monkeypatch.setenv(i18n.LANGUAGE_ENV, i18n.EN)
     assert cli.run([]) == 2
     err = capsys.readouterr().err.splitlines()
@@ -142,6 +149,12 @@ def test_no_arguments_show_usage(gui_env, monkeypatch, capsys):
     assert cli.run(["--help"]) == 0
     captured = capsys.readouterr()
     assert (captured.out.splitlines(), captured.err) == (err, "")
+    # パッケージのアプリでは、実行の別名の名前を出す
+    monkeypatch.setattr(datadir, "install_kind", lambda: datadir.PACKAGED)
+    assert cli.run(["--help"]) == 0
+    assert capsys.readouterr().out.startswith(
+        "Usage: sumikeshi-cli <input files or folders> ... --out <output folder>"
+    )
 
 
 def test_exports_named_and_writes_work_log(
@@ -457,7 +470,7 @@ def test_reason_of_page_not_analyzed_is_told_without_class_name(
 def test_file_with_page_ending_analysis_process_is_not_exported(
     gui_env, two_pages, forms, out, monkeypatch, capsys
 ):
-    """解析のプロセスが途中で終了したページのあるファイルは、出力を試さずに、出力しなかったファイルにする（墨消しせずに
+    """解析中に解析のプロセスが異常終了したページのあるファイルは、出力を試さずに、出力しなかったファイルにする（墨消しせずに
     入れるためにページを描くと、また終了するため。番号 1）。処理できなかったページは「解析しました」と出さない"""
     from concurrent.futures.process import BrokenProcessPool
 
@@ -475,7 +488,7 @@ def test_file_with_page_ending_analysis_process_is_not_exported(
     assert "　　2ページ目は処理できません（2／2）" in lines
     assert not any("2ページ目を解析しました" in line for line in lines)
     assert (
-        f"　　✗ {two_pages.name}：出力しませんでした。2ページ目の解析で、解析のプロセスが途中で終了しました。"
+        f"　　✗ {two_pages.name}：出力しませんでした。2ページ目の解析中に、解析のプロセスが異常終了しました。"
         in lines
     )
 
@@ -483,7 +496,7 @@ def test_file_with_page_ending_analysis_process_is_not_exported(
 def test_file_with_page_ending_analysis_process_in_english(
     gui_env, two_pages, forms, out, monkeypatch, capsys
 ):
-    """解析のプロセスが途中で終了したページのあるファイルの英語の文は、ページの範囲を見出しの形で示す（ほかの、ページの
+    """解析中に解析のプロセスが異常終了したページのあるファイルの英語の文は、ページの範囲を見出しの形で示す（ほかの、ページの
     範囲を示す文と同じく、ページの数で単数と複数を分けない）"""
     from concurrent.futures.process import BrokenProcessPool
 
@@ -578,6 +591,44 @@ def test_preparation_failure_stops_before_any_file(
     assert not any(line.startswith("出力したファイル：") for line in lines)
 
 
+def test_first_start_waits_longer_until_parts_pass(
+    gui_env, named, forms, out, monkeypatch, capsys
+):
+    """コマンドラインの部品の確認も、この利用者が今のインストール（version.install_stamp）の部品の確認を通る前は5分、
+    通った後は1分まで読み込み直す。通ったことは、設定のファイルから読むだけで、確認を通っても書かない（設定のファイルは
+    画面のプロセスだけが書く。同じときに書くと、片方が書いた項目が消えるため）"""
+    stamp = "0.4.2 (built 2026-12-01); version.txt created 1"
+    monkeypatch.setattr(version, "install_stamp", lambda: stamp)
+    limits = []
+
+    def check(say, *, limit, passed, **_):
+        limits.append(limit)
+        passed()
+
+    monkeypatch.setattr(nativecheck, "check_at_start", check)
+
+    def settings() -> bytes | None:
+        return prefs.path().read_bytes() if prefs.path().exists() else None
+
+    def run_twice() -> None:
+        before = settings()
+        for _ in range(2):
+            code, _lines, _err = run(
+                capsys, *named, "--out", out, "--forms", forms, "--overwrite"
+            )
+            assert code == 0
+        assert settings() == before
+
+    run_twice()
+    assert limits == [nativecheck.FIRST_START_LIMIT] * 2
+    assert prefs.parts_checked() is None
+    # 画面のプロセスが、確認を通ったインストールを覚えた後
+    prefs.set_parts_checked(stamp)
+    limits.clear()
+    run_twice()
+    assert limits == [nativecheck.STARTUP_LIMIT] * 2
+
+
 def test_parts_blocked_at_start_stop_before_any_file(
     gui_env, named, forms, out, monkeypatch, capsys, tmp_path
 ):
@@ -599,22 +650,58 @@ def test_parts_blocked_at_start_stop_before_any_file(
     monkeypatch.setattr(
         nativecheck,
         "check_at_start",
-        lambda say: real(say, load, wait=wait, clock=lambda: now[0], site=site),
+        lambda say, **_: real(say, load, wait=wait, clock=lambda: now[0], site=site),
     )
     code, lines, err = run(capsys, *named, "--out", out, "--forms", forms)
     assert code == 2 and list(out.iterdir()) == []
     # 止められた読み込み1回に5秒かかるので、読み込み直しは15秒ごと（確認を始めてから5・20・35・50秒。次は65秒で、
     # 1分を過ぎる）
-    assert [line for line in err if "読み込み直しています" in line] == [
-        f"Windows に止められた部品（1個）を、読み込み直しています（{n}回目）…"
-        for n in range(1, 5)
+    # 読み込み直しを始めるときに、起動の画面の枠と同じ見出しと、待つ時間の上限を1行で出す（最初の起動なので5分。
+    # 置き換えた確認は上限を受け取らず、既定の1分で止める）
+    assert [line for line in err if "確かめています" in line] == [
+        "Windows がアプリの部品を確かめています…終わるまで、そのままお待ちください（最長5分）。"
     ]
+    # 上限まで止められたら、起動の画面と同じ文を出す（止められた部品の名前と、スクリーンショットの文は出さない）
     assert err[-1] == (
-        "起動の準備ができませんでした。少し待ってから、ツールを起動し直してください。"
-        "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（cv2：cv2.pyd）を"
-        "止めました。この画面のスクリーンショットを撮っておくと、原因の調査に役立つ場合があります。"
+        "起動の準備ができませんでした。Windows のスマート アプリ コントロール（または会社のアプリケーション制御）に"
+        "より、部品の読み込みが止められました。少し待ってから、墨消しスタジオを起動し直してください。"
     )
-    assert not any("読み込み直しています" in line for line in lines)
+    assert not any("cv2" in line for line in err)
+    assert not any("確かめています" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (
+            ImportError(
+                "DLL load failed while importing cv2: "
+                "アプリケーション制御ポリシーによってこのファイルがブロックされました。"
+            ),
+            (
+                "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）により、部品の読み込みが"
+                "止められました。数分たってから墨消しスタジオを起動し直すと、読み込めるようになる場合があります。"
+            ),
+        ),
+        (OSError("試験の読み込みの失敗"), "OSError: 試験の読み込みの失敗"),
+    ],
+)
+def test_loading_failure_after_part_check_stops_before_any_file(
+    gui_env, named, forms, out, monkeypatch, capsys, error, reason
+):
+    """部品の確認が通った後に、ファイルを開く処理が重いライブラリ（numpy・OpenCV・Pillow・PDFium）を読み込めないときは、
+    画面の起動の準備の失敗と同じく、理由を標準エラー出力の最後の行に出し、どのファイルも処理せずに番号 2 で終える
+    （Python の経過を出して番号 1 で終えると、一部を出力しなかったと読まれるため）。アプリケーション制御に止められた
+    ときは、止められたときの文にする（この利用者がまだ部品の確認を通っていない起動なので、上限5分のときの文）"""
+    monkeypatch.setattr(nativecheck, "check_at_start", lambda say, **_: None)
+
+    def open_inputs(*_a, **_k):
+        raise error
+
+    monkeypatch.setattr(review, "open_inputs", open_inputs)
+    code, _lines, err = run(capsys, *named, "--out", out, "--forms", forms)
+    assert code == 2 and list(out.iterdir()) == []
+    assert err[-1] == f"起動の準備ができませんでした。{reason}"
 
 
 def test_output_that_would_overwrite_input_stops_before_any_file(
@@ -715,7 +802,7 @@ def test_results_keep_no_work_image(
     gui_env, two_pages, forms, out, monkeypatch, capsys
 ):
     """1つのファイルのページの解析の結果は、作業画像を持たずに、高さ・幅だけを持って出力まで待つ（ページが多くても
-    メモリが増え続けないように）。出力は高さ・幅で範囲を換算するので、今までどおり墨消しする"""
+    メモリが増え続けないように）。出力は高さ・幅で範囲を換算するので、作業画像がなくても墨消しする"""
     kept = []
     real_export = export.export
 
@@ -788,6 +875,140 @@ def test_stops_during_analysis_without_exporting(
     assert code == 3 and list(out.iterdir()) == []
     assert "途中で止めました。残りの1件のファイルは処理していません。" in lines
     assert late_sigint == []
+
+
+STOPPED_BEFORE_START = [
+    "途中で止めました。残りの2件のファイルは処理していません。",
+    "出力したファイル：0件、出力しなかったファイル：0件、確かめるべきページのあるファイル：0件",
+]
+
+
+def test_stops_while_reading_forms(
+    gui_env, named, forms, out, monkeypatch, capsys, late_sigint
+):
+    """様式を読むあいだに Ctrl+C を受け取ると、部品を確かめず、ファイルを開かずに止める（番号 3。残りは開くファイルの数）"""
+    real = backend.load_forms
+
+    def ctrl_c_then_load(*args, **kwargs):
+        signal.raise_signal(signal.SIGINT)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(backend, "load_forms", ctrl_c_then_load)
+    checked = []
+    monkeypatch.setattr(backend, "check_parts", lambda *a, **k: checked.append(1))
+    code, lines, err = run(capsys, *named, "--out", out, "--forms", forms)
+    assert code == 3 and list(out.iterdir()) == [] and checked == []
+    assert lines[:2] == STOPPED_BEFORE_START and len(lines) == 3
+    assert lines[2].startswith("作業ログ：") and err == []
+    assert late_sigint == []
+
+
+def test_stops_while_retrying_parts_without_waiting(
+    gui_env, named, forms, out, monkeypatch, capsys, tmp_path, late_sigint
+):
+    """部品の確認で、読み込み直しの間を待っているときに Ctrl+C を受け取ると、待つのをやめ、ファイルを開かずに止める
+    （番号 3）。上限まで止められたときの文は出さない"""
+    site = tmp_path / "site-packages"
+
+    def load(path):
+        return nativecheck.POLICY_BLOCKED if path.name == "cv2.pyd" else 0
+
+    real = nativecheck.check_at_start
+    monkeypatch.setattr(
+        nativecheck,
+        "check_at_start",
+        lambda say, **options: real(say, load, site=site, **options),
+    )
+    opened = []
+    monkeypatch.setattr(review, "open_inputs", lambda *a, **k: opened.append(1))
+    # 1回目の読み込み直しは待たずに行い、2回目の前の10秒の待ちの途中で、別のスレッドから Ctrl+C を送る
+    real_wait = cli.stoppable_wait
+    waited = []
+
+    def ctrl_c_while_waiting(stop):
+        wait = real_wait(stop)
+
+        def timed(seconds):
+            timer = threading.Timer(0.3, signal.raise_signal, (signal.SIGINT,))
+            began = time.monotonic()
+            timer.start()
+            try:
+                wait(seconds)
+            finally:
+                timer.cancel()
+            waited.append((seconds, time.monotonic() - began))
+
+        return timed
+
+    monkeypatch.setattr(cli, "stoppable_wait", ctrl_c_while_waiting)
+    code, lines, err = run(capsys, *named, "--out", out, "--forms", forms)
+    ((seconds, took),) = waited
+    assert seconds == nativecheck.RETRY_INTERVAL and took < 5
+    assert code == 3 and opened == [] and list(out.iterdir()) == []
+    assert err == [
+        "Windows がアプリの部品を確かめています…終わるまで、そのままお待ちください（最長5分）。"
+    ]
+    assert lines[:2] == STOPPED_BEFORE_START
+    assert late_sigint == []
+
+
+def test_stops_while_opening_files(
+    gui_env, named, forms, out, monkeypatch, capsys, late_sigint
+):
+    """ファイルを開くあいだに Ctrl+C を受け取ると、残りのファイルを開かずに止める（番号 3。開くファイルは数えない）"""
+    real = imaging.open_pages
+    calls = []
+
+    def ctrl_c_then_open(*args, **kwargs):
+        calls.append(1)
+        signal.raise_signal(signal.SIGINT)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(imaging, "open_pages", ctrl_c_then_open)
+    code, lines, err = run(capsys, *named, "--out", out, "--forms", forms)
+    assert code == 3 and calls == [1] and list(out.iterdir()) == []
+    assert lines[:2] == STOPPED_BEFORE_START and err == []
+    assert late_sigint == []
+
+
+def test_stops_while_preparing_without_waiting(
+    gui_env, named, forms, out, monkeypatch, capsys, late_sigint
+):
+    """解析のプロセスの準備のあいだに Ctrl+C を受け取ると、準備の終わりを待たずに止めたことを示す（番号 3。残りは処理する
+    すべてのファイル）。どのファイルも解析しない"""
+    real = analysis.prepare
+    analyzed = []
+    monkeypatch.setattr(pipeline, "analyze", lambda *a, **k: analyzed.append(1))
+
+    raised = []
+
+    def ctrl_c_while_preparing():
+        if not raised:  # 解析のプロセスの数だけ呼ばれるので、Ctrl+C は1回だけ送る
+            raised.append(1)
+            signal.raise_signal(signal.SIGINT)
+        time.sleep(1)
+        return real()
+
+    monkeypatch.setattr(analysis, "prepare", ctrl_c_while_preparing)
+    code, lines, err = run(capsys, *named, "--out", out, "--forms", forms)
+    assert code == 3 and analyzed == [] and list(out.iterdir()) == []
+    stopped = lines.index("途中で止めました。残りの2件のファイルは処理していません。")
+    assert lines[stopped + 1] == STOPPED_BEFORE_START[1]
+    assert not any("ページ目を解析しました" in line for line in lines)
+    assert err == [] and late_sigint == []
+
+
+def test_stoppable_wait_returns_when_stopped():
+    """部品の確認の待ち（cli.stoppable_wait）は、Ctrl+C を受け取っていなければ秒数だけ待ち、受け取っていれば待たない"""
+    stop = threading.Event()
+    wait = cli.stoppable_wait(stop)
+    began = time.monotonic()
+    wait(0.3)
+    assert time.monotonic() - began >= 0.3
+    stop.set()
+    began = time.monotonic()
+    wait(30)
+    assert time.monotonic() - began < 1
 
 
 # ---------------------------------------------------------------- 主スレッドの小さいループ（cli.Loop）
@@ -947,11 +1168,54 @@ def test_flow_stops_when_preparation_fails(tmp_path, capsys):
     ]
 
 
+def test_flow_stops_during_preparation(tmp_path, monkeypatch, capsys):
+    """解析のプロセスの準備のあいだに Ctrl+C を受け取ると、準備の終わりを待たずに止める（番号 3。残りはすべてのファイル）。
+    準備の失敗が後から届いても（Ctrl+C は解析のプロセスにも届く）、止めたことを示したまま変えない"""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+    flow, port, _, _ = new_flow(tmp_path)
+    flow.check_stop()
+    assert port.calls == [] and flow.code is None  # Ctrl+C を受け取っていない
+    flow.request_stop()
+    flow.check_stop()
+    assert port.calls == [("終わり",)] and flow.code == cliflow.EXIT_STOPPED
+    flow.prepared("RuntimeError: x")
+    assert port.calls == [("終わり",)] and flow.code == cliflow.EXIT_STOPPED
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        "途中で止めました。残りの2件のファイルは処理していません。",
+        "出力したファイル：0件、出力しなかったファイル：0件、確かめるべきページのあるファイル：0件",
+        f"作業ログ：{worklog.log_dir() / worklog.LOG_NAME}",
+    ]
+    assert captured.err == ""
+    # 準備の終わりが、check_stop より先に届いたとき：準備に失敗していても、止めたことを示す
+    (tmp_path / "2").mkdir()
+    flow, port, _, _ = new_flow(tmp_path / "2")
+    flow.request_stop()
+    flow.prepared("RuntimeError: x")
+    assert port.calls == [("終わり",)] and flow.code == cliflow.EXIT_STOPPED
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[0] == (
+        "途中で止めました。残りの2件のファイルは処理していません。"
+    )
+    assert captured.err == ""
+
+
+def test_stopped_lines_match_flow_stopped(tmp_path, monkeypatch, capsys):
+    """解析のプロセスを準備する前に止めたときの行（cliflow.stopped_lines）は、Flow が止めたときと同じ並び"""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+    flow, _, _, _ = new_flow(tmp_path)
+    flow.request_stop()
+    flow.check_stop()
+    assert [shown(line) for line in cliflow.stopped_lines(2)] == (
+        capsys.readouterr().out.splitlines()
+    )
+
+
 @pytest.mark.parametrize("overwrite", [False, True])
 def test_flow_skips_file_with_crashed_page_and_existing_output(
     overwrite, tmp_path, monkeypatch, capsys
 ):
-    """解析のプロセスが途中で終了したページのあるファイルは、出力を頼まずに次のファイルに進む。解析のあいだに出力先に
+    """解析中に解析のプロセスが異常終了したページのあるファイルは、出力を頼まずに次のファイルに進む。解析のあいだに出力先に
     同じ名前のファイルができたら、--overwrite がなければ出力を頼まずに終え（番号 1）、あれば、置き換えてよい出力先
     として出力を頼む"""
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
@@ -965,7 +1229,7 @@ def test_flow_skips_file_with_crashed_page_and_existing_output(
     flow.page_done(port.calls[-1][1], 0, result([auto()]), None)
     lines = capsys.readouterr().out.splitlines()
     assert (
-        "　　✗ a.pdf：出力しませんでした。1ページ目の解析で、解析のプロセスが途中で終了しました。"
+        "　　✗ a.pdf：出力しませんでした。1ページ目の解析中に、解析のプロセスが異常終了しました。"
         in lines
     )
     exists = (
@@ -1049,7 +1313,7 @@ def test_command_line_in_its_own_process(scan, tmp_path):
 
 
 # 別のプロセスで、起動のときの部品の確認（nativecheck.check_at_start）を置き換えてコマンドラインを動かす。確認を呼んだ
-# ときに、確認する部品（ツールが使う、署名のない14個）に当たるモジュールのうち、読み込み済みのものを書き、どの部品も
+# ときに、確認する部品（アプリが使う、署名のない14個）に当たるモジュールのうち、読み込み済みのものを書き、どの部品も
 # 上限まで止められたとして返す。部品に当たるモジュールは、部品の site-packages からのパスの最初の段（numpy・PIL・cv2・
 # shapely・pyclipper・psutil・pypdfium2_raw）で見分ける
 START_ORDER = """
@@ -1066,7 +1330,7 @@ def clock():
     now[0] += 30
     return now[0]
 
-def check(say):
+def check(say, **_):
     seen.append(sorted(m for m in sys.modules if m.split(".")[0] in packages))
     return real(say, lambda path: nativecheck.POLICY_BLOCKED, wait=lambda s: None,
                 clock=clock, site=Path(sys.argv[1]))
@@ -1101,11 +1365,14 @@ def test_command_line_checks_parts_before_loading_them(named, forms, out, tmp_pa
     got = json.loads(done.stdout.splitlines()[-1])
     assert got == {"code": cliflow.EXIT_NOT_STARTED, "seen": [[]]}, done.stderr
     err = done.stderr.splitlines()
-    assert err[-1].startswith(
-        "起動の準備ができませんでした。少し待ってから、ツールを起動し直してください。"
-        "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（"
+    assert err[-1] == (
+        "起動の準備ができませんでした。Windows のスマート アプリ コントロール（または会社のアプリケーション制御）に"
+        "より、部品の読み込みが止められました。少し待ってから、墨消しスタジオを起動し直してください。"
     )
-    assert "Windows に止められた部品（14個）を、読み込み直しています（1回目）…" in err
+    assert (
+        "Windows がアプリの部品を確かめています…終わるまで、そのままお待ちください（最長5分）。"
+        in err
+    )
     assert done.stdout.splitlines()[:-1] == [] and list(out.iterdir()) == []
 
 
@@ -1190,13 +1457,11 @@ def test_module_entry_point_reports_not_exported(scan, tmp_path):
 
 SELF_DRAWING = Path(__file__).parent / "data" / "試験_自分自身を描くページ.pdf"
 # 自分自身を描くページを PDFium が読むと、メモリを取れなくなるまで部品を展開するので、別のプロセスのデータの領域の
-# 上限（RLIMIT_DATA。spawn で起動する解析のプロセスにも引き継がれる）で、取れなくなるまでの量を限る。ツールと解析の
-# プロセスがふつうの PDF を処理できる大きさ（論理 CPU 8 の環境で、架空の記入の4ページの PDF を処理したときの VmData の
-# 最大は、コマンドラインのプロセスが1,364MB、解析のプロセスが1,916MB）。データの領域はスレッドのスタックも数え、
-# スレッドの数は論理 CPU の数で増える（OCR・OpenCV・NumPy）ので、8 を超える CPU 1つにつき 32MB を足す（OCR のスレッドの
-# 数だけを CPU 32・64 にしたことにして測ると、解析のプロセスのスレッドは32 → 68・116、VmData は1,915 → 2,141・2,526MB で、
-# スレッド1つにつき約7MB）。アドレス空間の上限（RLIMIT_AS）は、予約しただけの領域も数え、ふつうのページでも 3GB を超えて
-# 失敗するため使わない
+# 上限（RLIMIT_DATA。spawn で起動する解析のプロセスにも引き継がれる）で、取れなくなるまでの量を限る。アプリと解析の
+# プロセスがふつうの PDF を処理できる大きさ。データの領域はスレッドのスタックも数え、
+# スレッドの数は論理 CPU の数で増える（OCR・OpenCV・NumPy）ので、8 を超える CPU 1つにつき 32MB を足す（CPU 1つで増える
+# スレッドのスタックの分を、上限に含めるため）。アドレス空間の上限（RLIMIT_AS）は、予約しただけの領域も数え、
+# ふつうのページでも 3GB を超えて失敗するため使わない
 DATA_LIMIT = 3 * 1024**3 + 32 * 1024**2 * max(0, (os.cpu_count() or 8) - 8)
 
 
@@ -1234,7 +1499,7 @@ def test_self_drawing_page_fails_only_that_page(forms, out, tmp_path):
     assert "　　1ページ目を解析しました（1／2）" in lines, text
     assert "　　2ページ目は処理できません（2／2）" in lines, text
     assert (
-        f"　　✗ {SELF_DRAWING.name}：出力しませんでした。2ページ目の解析で、解析のプロセスが途中で終了しました。"
+        f"　　✗ {SELF_DRAWING.name}：出力しませんでした。2ページ目の解析中に、解析のプロセスが異常終了しました。"
         in lines
     ), text
     assert list(out.iterdir()) == []

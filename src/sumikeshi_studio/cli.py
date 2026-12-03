@@ -15,6 +15,7 @@ Qt（PySide6）は読み込まない。設定のファイルは読むだけで�
 import queue
 import signal
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -23,7 +24,9 @@ from . import (
     backend,
     cliflow,
     crashlog,
+    datadir,
     exportplan,
+    folders,
     formstore,
     i18n,
     nativecheck,
@@ -34,7 +37,7 @@ from . import (
 )
 from .analysis import AnalysisJob
 from .backend import Session
-from .cliflow import EXIT_NOT_EXPORTED, EXIT_NOT_STARTED, EXIT_OK, Flow
+from .cliflow import EXIT_NOT_EXPORTED, EXIT_NOT_STARTED, EXIT_OK, EXIT_STOPPED, Flow
 from .i18n import render
 from .message import Join, Msg
 from .review import Document
@@ -52,6 +55,26 @@ def say(text: Msg | Join | str) -> None:
 def complain(text: Msg | Join | str) -> None:
     """文を、標準エラー出力に出す"""
     print(render(text), file=sys.stderr, flush=True)
+
+
+def stopped(count: int) -> int:
+    """ファイルを開き終わる前に Ctrl+C で止めた：止めたことと終わりの行を出し、終了の番号を返す。count は処理しなかった
+    ファイルの数"""
+    for line in cliflow.stopped_lines(count):
+        say(line)
+    return EXIT_STOPPED
+
+
+def stoppable_wait(stop: threading.Event) -> Callable[[float], None]:
+    """秒数だけ待つ関数（部品の確認の読み込み直しの間に使う）。stop が立ったら（Ctrl+C）、待つのをやめる。STOP_CHECK 秒
+    ずつ待って確かめる（Loop と同じ理由。Windows では、待ちのあいだに Ctrl+C を受けても、待ちが中断されないことがあるため）"""
+
+    def wait(seconds: float) -> None:
+        end = time.monotonic() + seconds
+        while not stop.is_set() and (left := end - time.monotonic()) > 0:
+            time.sleep(min(STOP_CHECK, left))
+
+    return wait
 
 
 class Loop:
@@ -109,9 +132,12 @@ class Runner:
         names: dict[Document, Path],
         overwrite: bool,
         not_exported: int,
+        stop: threading.Event | None = None,
     ):
         self.session = session
-        self.flow = Flow(self, loaded.active, targets, names, overwrite, not_exported)
+        self.flow = Flow(
+            self, loaded.active, targets, names, overwrite, not_exported, stop
+        )
         self.loop = loop
 
     def run(self) -> int:
@@ -165,33 +191,54 @@ class Runner:
         self.loop.quit()
 
 
-def run(argv: list[str]) -> int:  # noqa: C901  処理を始めない条件ごとに、文を出して早く返す場合が7つある
+def run(argv: list[str]) -> int:
     """コマンドラインの引数に従って、ファイルを墨消しした PDF を出力し、終了の番号を返す。異常終了の記録は開かない
-    （main が開く）"""
+    （main が開く）。Ctrl+C は、始めから受け付ける（様式を読む・部品を確かめる・ファイルを開く・解析のプロセスを準備する
+    あいだも、区切りで止めて番号 3 にする）。終わったら、Ctrl+C の受け手を前のものに戻す"""
+    stop = threading.Event()
+    previous = signal.signal(signal.SIGINT, lambda *_: stop.set())
+    try:
+        return start(argv, stop)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def start(argv: list[str], stop: threading.Event) -> int:
+    """run の中身：文の言語を決め、引数を読んで、ファイルを処理する（process）。stop は、Ctrl+C を受け取ったら立つ"""
     i18n.set_language(
         cliflow.language_arg(argv) or i18n.choose_language(prefs.saved_language())
     )
     if not argv:
         # 入力は必ず要るので、引数なしは渡し忘れとして使い方を出す。処理を始めていないので、--help の 0 でなく 2
-        complain(texts.Cli.HELP)
+        complain(cliflow.usage(datadir.install_kind()))
         return EXIT_NOT_STARTED
     try:
         args = cliflow.parse_args(argv)
         if args.help:
-            say(texts.Cli.HELP)
+            say(cliflow.usage(datadir.install_kind()))
             return EXIT_OK
         cliflow.check_args(args)
     except cliflow.UsageError as e:
         complain(e.text)
         complain(texts.Cli.USAGE)
         return EXIT_NOT_STARTED
+    return process(args, stop)
+
+
+def process(args: cliflow.Args, stop: threading.Event) -> int:  # noqa: C901  処理を始めない条件ごとに、文を出して早く返す場合が5つと、Ctrl+C で止める場合が3つある
+    """読んだ引数のファイルを処理する。stop は、Ctrl+C を受け取ったら立つ"""
     assert args.out is not None
+    # 開くファイルの一覧は、様式を読む前に作る（ファイルはまだ開かない）。始める前に止めたときに、処理しなかったファイルの
+    # 数を示すため
+    inputs = folders.collect(args.inputs, args.depth)
     choice = (
         formstore.FolderChoice(args.forms, formstore.ORIGIN_USER)
         if args.forms is not None
         else prefs.forms_choice()
     )
     loaded = backend.load_forms(choice, prefs.forms_off())
+    if stop.is_set():
+        return stopped(len(inputs.files))
     if (text := loaded.blocking_text()) is not None:
         complain(text)
         return EXIT_NOT_STARTED
@@ -199,8 +246,20 @@ def run(argv: list[str]) -> int:  # noqa: C901  処理を始めない条件ご�
         complain(cliflow.no_forms_text(choice.path))
         return EXIT_NOT_STARTED
     # 起動のときの部品の確認（nativecheck.check_at_start）は、入力を開く前に済ませる。開く処理が、確かめる部品
-    # （numpy・OpenCV・Pillow・PDFium）を読み込むため。読み込み直すあいだの文は、標準エラー出力に出す
-    if (blocked := backend.check_parts(complain)) is not None:
+    # （numpy・OpenCV・Pillow・PDFium）を読み込むため。読み込み直しを始めるときに、起動の画面の枠と同じ見出しと
+    # 待つ時間の上限を、標準エラー出力に1行で出す。上限は設定のファイルから決めるが、確認を通ったことは書かない（設定の
+    # ファイルは、画面のプロセスだけが書く。同じときに書くと、片方が書いた項目が消えるため）
+    limit, _remember = prefs.part_check_plan()
+    blocked = backend.check_parts(
+        lambda text: complain(texts.sentences(text, nativecheck.wait_text(limit))),
+        wait=stoppable_wait(stop),
+        stop=stop.is_set,
+        limit=limit,
+        passed=backend.nobody,
+    )
+    if stop.is_set():
+        return stopped(len(inputs.files))
+    if blocked is not None:
         complain(
             texts.Common.FAILED_REASON(
                 failed=texts.Common.PRELOAD_FAILED, error=blocked
@@ -209,9 +268,23 @@ def run(argv: list[str]) -> int:  # noqa: C901  処理を始めない条件ご�
         return EXIT_NOT_STARTED
     loop = Loop()
     session = Session(loop.owner, backend.checked)
-    opened = review.open_documents(
-        args.inputs, session.engine, session.engine.label, args.depth
-    )
+    try:
+        opened = review.open_inputs(
+            inputs, session.engine, session.engine.label, cancelled=stop.is_set
+        )
+    except (ImportError, OSError) as e:
+        # 開く処理が重いライブラリ（numpy・OpenCV・Pillow・PDFium）を読み込めないときは、画面の起動の準備の失敗と同じく
+        # 扱う（Python の経過を出して 1 で終えると、一部を出力しなかったと読まれるため）
+        crashlog.report_unexpected(e)
+        complain(
+            texts.Common.FAILED_REASON(
+                failed=texts.Common.PRELOAD_FAILED,
+                error=backend.preload_failure(e, limit),
+            )
+        )
+        return EXIT_NOT_STARTED
+    if opened is None:
+        return stopped(len(inputs.files))
     docs, failed = opened.docs, opened.failed
     names = exportplan.output_names(docs, args.out)
     if exportplan.overwrites_input(docs, list(names.values())):
@@ -227,15 +300,13 @@ def run(argv: list[str]) -> int:  # noqa: C901  処理を始めない条件ご�
     for line in skipped:
         say(line)
     not_exported = len(failed) + len(docs) - len(targets)
-    runner = Runner(loop, session, loaded, targets, names, args.overwrite, not_exported)
+    runner = Runner(
+        loop, session, loaded, targets, names, args.overwrite, not_exported, stop
+    )
     if not targets:
         runner.flow.finish(EXIT_NOT_EXPORTED)
         return EXIT_NOT_EXPORTED
-    previous = signal.signal(signal.SIGINT, lambda *_: runner.flow.request_stop())
-    try:
-        return runner.run()
-    finally:
-        signal.signal(signal.SIGINT, previous)
+    return runner.run()
 
 
 def main() -> None:

@@ -3,7 +3,7 @@
 """様式のデータ：様式のフォルダの様式の読み込み、様式のフォルダの決め方
 
 1つの様式は、型の画像、墨消しする範囲、題名の語の組である。様式は、様式のフォルダに .json と型の画像で置く。
-ツール本体に組み込みの様式はない。
+アプリ本体に組み込みの様式はない。
 
 画面のプロセスが、ファイルを開くときに読み、使う様式の組を解析の依頼に入れる。画面のプロセスが
 起動してすぐに使うため、重いライブラリ（OpenCV など）は読み込まない。型の画像の大きさは、PNG の先頭の
@@ -26,18 +26,19 @@ from . import datadir, texts  # どちらも標準ライブラリだけを読み
 from .message import Join, Msg, TextError
 from .texts import Common, Forms, Review
 
-# 様式の .json のフォーマットの番号（このツールが扱えるもの）。番号を上げる決まり：
+# 様式の .json のフォーマットの番号（このアプリが扱えるもの）。番号を上げる決まり：
 # 項目を足すとき・項目の意味を変えるときは上げる。足した項目を知らなくても墨消しの結果が変わらない変更なら、
 # USABLE_FROM_FORMAT は前のままにする（古いバージョンでも墨消しに使えるが、編集はできない）。知らないと墨消しの
 # 結果が変わる変更なら、USABLE_FROM_FORMAT も上げる（古いバージョンでは墨消しにも使わない）
-# 2：墨消しする範囲に、印刷された枠の線がある組（frame）を足した番号。フォーマット1までのバージョンは frame を
-# 知らないが、そのバージョンの墨消しの仕方のまま墨消しに使えるので、USABLE_FROM_FORMAT は1のまま
-# 3：見本の罫線（lines）を足した番号。罫線はバリエーションの欄を探すのにだけ使い、見本どおりの用紙の墨消しは
-# 変わらないので、USABLE_FROM_FORMAT は1のまま
-# 4：罫線の並びでの判別に使うかと、罫線の一致度の下限（line_match）を足した番号。知らないバージョンは、その
-# バージョンの条件でバリエーションを判別する。見本どおりの用紙の墨消しは変わらないので、USABLE_FROM_FORMAT は1のまま
+# 2：この番号から、墨消しする範囲が、印刷された枠の線がある組（frame）を持つ。フォーマット1までのバージョンは
+# frame を知らないが、そのバージョンの墨消しの仕方のまま墨消しに使えるので、USABLE_FROM_FORMAT は1のまま
+# 3：この番号から、見本の罫線（lines）を持つ。罫線はバリエーションの欄を探すのにだけ使い、見本どおりの用紙の
+# 墨消しは変わらないので、USABLE_FROM_FORMAT は1のまま
+# 4：この番号から、罫線の並びでの判別に使うかと、罫線の一致度の下限（line_match）を持つ。知らないバージョンは、
+# そのバージョンの条件でバリエーションを判別する。
+# 見本どおりの用紙の墨消しは変わらないので、USABLE_FROM_FORMAT は1のまま
 FORMAT = 4
-# 保存する様式を墨消しに使うのに、ツールが扱えないといけないフォーマットの番号（.json の usable_from_format）
+# 保存する様式を墨消しに使うのに、アプリが扱えないといけないフォーマットの番号（.json の usable_from_format）
 USABLE_FROM_FORMAT = 1
 # 罫線の一致度の下限（FormSpec.line_match_min）の、新しく登録する様式の値と、国税庁の公開様式から作った様式の値。
 # 下限は様式ごとに違う：下の端は、表の作りが似た別の帳票がどこまで一致するか、上の端は、同じ帳票の
@@ -53,11 +54,10 @@ BUNDLED_LINE_MATCH_MIN = {
     "nta-hoken-r8": 0.45,
     "nta-kihai-r8": 0.45,
 }
-# 国税庁の公開様式から作った3様式（tools/make_templates.py が作る）の置き場所（ツール本体の中）。導入のときに
-# 様式のフォルダに入れるためのもので、起動と解析では読まない
+# 国税庁の公開様式から作った3様式（tools/make_templates.py が作る）の置き場所（アプリ本体の中）。サンプルの様式として
+# 様式のフォルダに入れるためのもので（起動の画面が forminstall で読む）、解析では読まない
 BUNDLED_DIR = Path(__file__).resolve().parent / "bundled_forms"
-# 型の画像は作業画像（200dpi）の半分の解像度で持ち、位置合わせも半分で行う。
-# 見本に既知の変形をかけて試すと、ずれは最大1.86画素（元の解像度では1.14画素）だった
+# 型の画像は作業画像（200dpi）の半分の解像度で持ち、位置合わせも半分で行う
 TEMPLATE_SCALE = 0.5
 # 型の画像の縦横の上限（画素）。共有フォルダの中の画像を読むため、大きすぎる画像は読めないものとして扱う
 MAX_IMAGE_SIDE = 8000
@@ -86,7 +86,8 @@ TITLE_DROP = re.compile(r"[\s()（）「」]")
 # 様式のフォルダを決めたもの（画面に出す文は formspresenter.ORIGIN_TEXTS）
 ORIGIN_USER = "user"
 ORIGIN_DEFAULT = "default"
-# 既定の場所：%LOCALAPPDATA%\SumikeshiStudio\forms（新しいバージョンに更新しても残る）
+# 既定の場所：%LOCALAPPDATA%\SumikeshiStudio\forms（新しいバージョンに更新しても残る。パッケージのアプリでは、ドキュメントの
+# 下の SumikeshiStudio\forms。datadir.forms_parent）
 DEFAULT_FOLDER = "forms"
 
 
@@ -154,8 +155,8 @@ class FormSpec:
     revision: int = 0
     updated_at: str = ""
     updated_by: str = ""
-    format: int = FORMAT  # .json のフォーマットの番号（このツールが扱えるものより大きければ、編集できない）
-    # 保存したツールのバージョン（例：0.3.2 (built 2026-11-24)）
+    format: int = FORMAT  # .json のフォーマットの番号（このアプリが扱えるものより大きければ、編集できない）
+    # 保存したアプリのバージョン（例：X.Y.Z (built YYYY-MM-DD)）
     saved_with: str = ""
     folder: str = ""  # 様式のフォルダ（型の画像がある場所）
     # 見本の罫線（横の線, 縦の線。rulings.read）。塗る前の作業画像から読めた様式だけが持つ（登録と、新しい用紙への
@@ -170,7 +171,7 @@ class FormSpec:
 
     @property
     def editable(self) -> bool:
-        """このツールで編集できる（新しいバージョンのツールで保存された様式は、墨消しに使えても編集しない。
+        """このアプリで編集できる（新しいバージョンのアプリで保存された様式は、墨消しに使えても編集しない。
         古いバージョンの判断で、新しいバージョンで足した項目を消したり、新しい様式を消したりしないため）"""
         return self.format <= FORMAT
 
@@ -201,7 +202,7 @@ class Problem:
     file: str  # ファイル名
     name: str  # 様式の名前（.json を読めなければ空）
     reason: Msg | Join  # 読めない理由
-    # 新しいバージョンのツールで保存された様式（このツールでは削除もしない）
+    # 新しいバージョンのアプリで保存された様式（このアプリでは削除もしない）
     newer: bool = False
 
     @property
@@ -268,8 +269,9 @@ class Loaded:
 
 
 def default_folder() -> Path:
-    """様式のフォルダの既定の場所（%LOCALAPPDATA%\\SumikeshiStudio\\forms）"""
-    return datadir.data_dir() / DEFAULT_FOLDER
+    """様式のフォルダの既定の場所（%LOCALAPPDATA%\\SumikeshiStudio\\forms。パッケージのアプリでは、ドキュメントの下の
+    SumikeshiStudio\\forms）"""
+    return datadir.forms_parent() / DEFAULT_FOLDER
 
 
 def choose_folder(user_value: str) -> FolderChoice:
@@ -371,7 +373,7 @@ class SpecError(TextError):
 
     @property
     def newer(self) -> bool:
-        """新しいバージョンのツールで保存された様式"""
+        """新しいバージョンのアプリで保存された様式"""
         return self.args[2]
 
 
@@ -442,7 +444,7 @@ def _read_json(path: Path) -> dict:
 def _format(data: dict, name: str, fail) -> int:
     """フォーマットの番号（format）
 
-    このツールが扱える番号（FORMAT）より大きくても、墨消しに使うのに要る番号（usable_from_format。なければ
+    このアプリが扱える番号（FORMAT）より大きくても、墨消しに使うのに要る番号（usable_from_format。なければ
     format と同じ）が扱える番号以下なら、墨消しに使う（知らない項目は無視する）が、編集はできない。どちらも
     大きければ、読めない様式とする。
     """

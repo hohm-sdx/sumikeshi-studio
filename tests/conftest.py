@@ -57,7 +57,7 @@ except ImportError:  # Windows：ワーカーのあいだでは共有せず、�
 # テストのあいだ、インターネットへの通信を禁じる（netguard.py）。conftest.py は pytest-xdist の各ワーカーでも
 # 読み込まれるので、どのワーカーでも効く
 netguard.install()
-# onnxruntime の利用状況の記録と送信を、テストのプロセスと、そこから起動するプロセスでも止める（ツールは
+# onnxruntime の利用状況の記録と送信を、テストのプロセスと、そこから起動するプロセスでも止める（アプリは
 # ocr._engine で止めるが、テストが onnxruntime を先に読み込んでも止まるように）
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
@@ -101,7 +101,7 @@ if multiprocessing.parent_process() is None:
     _LOCAL_APP_DATA = tempfile.mkdtemp(prefix="sumikeshi-studio-test-")
     os.environ["LOCALAPPDATA"] = _LOCAL_APP_DATA
     os.environ["APPDATA"] = os.path.join(_LOCAL_APP_DATA, "roaming")
-# 一度に1つだけ起動するためのローカルサーバーの名前も、テストの中だけのものにする（使っているツールに知らせないため）
+# 一度に1つだけ起動するためのローカルサーバーの名前も、テストの中だけのものにする（使っているアプリに知らせないため）
 os.environ["SUMIKESHI_STUDIO_INSTANCE_NAME"] = f"sumikeshi-studio-test-{os.getpid()}"
 # 画面の言語は日本語にする（テストは日本語の文を確かめる。この環境の言語や設定によらないように。子のプロセスも
 # 引き継ぐ）
@@ -502,7 +502,7 @@ def gui_env(tmp_path, monkeypatch):
         widgets.ResultDialog, "exec", lambda self: shown.append(self.text) or 0
     )
     qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    # 画面のテストのあいだは、本物のツールと同じく、ガベージコレクションを画面のスレッドで行う。解析のスレッドで
+    # 画面のテストのあいだは、本物のアプリと同じく、ガベージコレクションを画面のスレッドで行う。解析のスレッドで
     # ガベージコレクションが動くと、前のテストの画面をそのスレッドで消して、強制終了することがあるため。
     # 終わったら、画面のスレッドで残りを回収してから、自動のガベージコレクションに戻す（画面を使わないテストは変えない）
     collector = guigc.GarbageCollector()

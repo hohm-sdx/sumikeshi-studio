@@ -35,7 +35,7 @@ def budget_for(available: int) -> int:
 
 
 # メモリが少ない状態に切り替える境目：空いているメモリが LOW_MEMORY を下回ったら切り替え、RECOVER を RECOVER_CHECKS 回
-# 続けて上回ったら解く。空いているメモリは、最大で CHECK_SECONDS 秒に1回見る（数は Windows の PC で測ってから決める）
+# 続けて上回ったら解く。空いているメモリは、最大で CHECK_SECONDS 秒に1回見る
 LOW_MEMORY = 256 * MIB
 RECOVER = 512 * MIB
 RECOVER_CHECKS = 3

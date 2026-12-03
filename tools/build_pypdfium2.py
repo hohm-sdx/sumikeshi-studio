@@ -11,7 +11,7 @@ PDFIUM_PLATFORM=<作り先>:<バージョン>。pypdfium2 の README の「$PDFI
   （pypdfium2 の作る手順は、gh がないと警告だけで検証を飛ばすため）。
 - 許諾文は、pdfium-binaries の tgz のもの（そのバージョンの Windows・Linux 用の作りの部品の文）を入れる。pypdfium2 の
   setupsrc/emplace.py で先に tgz を取得・展開してから、USE_TARBALL_LICENSES=1 で作る（先に展開しないと、作る手順が
-  許諾文を探す時点で文がなく、PDFium の部品の文がひとつも入らなかった）。
+  許諾文を探す時点で文がなく、PDFium の部品の文がひとつも入らない）。
 - pypdfium2 の作る手順は tgz を自分で取得し直すので、作った配布物の中の PDFium の部品と許諾文が、照合した tgz の
   中のものと同じかを確かめる。
 - 作った配布物は、作るたびに中の時刻が変わり、SHA-256 も変わる。一度作ったものを wheels/ に置き、pyproject.toml の

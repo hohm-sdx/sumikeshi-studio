@@ -6,19 +6,24 @@
 import base64
 import hashlib
 import importlib.util
+import io
 import json
+import marshal
 import re
 import shutil
 import struct
+import sys
 import tomllib
 import urllib.error
 import zipfile
+from collections import Counter
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 import pytest
 
 from sumikeshi_studio import __version__, nativecheck, texts, version
+from sumikeshi_studio.nativecheck import PARTS_FILE, SITE_PREFIX, Part
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
@@ -26,6 +31,16 @@ spec = importlib.util.spec_from_file_location(
 )
 make_dist = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(make_dist)
+# ZIP の配布用パッケージの導入用のファイル
+ZIP_FILES = ROOT / "packaging" / "zip"
+
+
+@pytest.fixture(autouse=True)
+def separate_out_dir(tmp_path, monkeypatch):
+    """どのテストも、出力先（OUT_DIR）を一時のフォルダにする。main は、dist/ に同じ名前の ZIP があると作り始める前に止まるので、
+    手元の dist/ に今のバージョンの ZIP があると、ほかの理由で止まることを確かめるテストが、その理由まで進まないため"""
+    monkeypatch.setattr(make_dist, "OUT_DIR", tmp_path / "dist")
+
 
 SIGNED = """Signer's certificate:
 \tSigner #0:
@@ -100,6 +115,63 @@ Calculated message digest : 42B1     MISMATCH!!!
 Number of verified signatures: 1
 Failed
 """
+
+
+# osslsigncode 2.16 の出力（上流の Linux 用のビルド済みのバイナリで、実物からコピーして縮めたもの）。Subject と Issuer は
+# RFC 2253 の形（CN が先で、値の中の「,」の前に「\」）。ほかの行の形は 2.9-2 と同じ
+SIGNED_216 = """Signature Index: 0  (Primary Signature)
+
+Signer's certificate:
+\t------------------
+\tSigner #0:
+\t\tSubject: CN=The QT Company Oy,O=The QT Company Oy,L=Espoo,ST=Uusimaa,C=FI,serialNumber=2637805-2,businessCategory=Private Organization,jurisdictionC=FI
+\t\tIssuer : CN=DigiCert Trusted G4 Code Signing RSA4096 SHA384 2021 CA1,O=DigiCert\\, Inc.,C=US
+
+Countersignatures:
+\tTimestamp time: Oct  5 13:34:21 2026 GMT
+\tIssuer: CN=DigiCert Trusted G4 TimeStamping RSA4096 SHA256 2025 CA1,O=DigiCert\\, Inc.,C=US
+
+Timestamp verified using:
+\t------------------
+\tSigner #0:
+\t\tSubject: CN=DigiCert SHA256 RSA4096 Timestamp Responder 2026 1,O=DigiCert\\, Inc.,C=US
+
+Ignored TSA's CRL distribution point: http://crl3.digicert.com/TS.crl
+Timestamp Server Signature CRL verification: ok
+Timestamp Server Signature verification: ok
+Ignored CRL distribution point: http://crl3.digicert.com/CS.crl
+Signature CRL verification: ok
+Signature verification: ok
+
+Number of verified signatures: 1
+Succeeded
+"""
+UNSIGNED_216 = "Current PE checksum   : 00000000\nNo signature found\nUnable to extract existing signature\nFailed\n"
+
+
+def test_parse_verify_216():
+    """osslsigncode 2.16 の出力（Subject が RFC 2253 の形）でも、署名者の組織を読む。署名がなければ (None, False)"""
+    assert make_dist.parse_verify(SIGNED_216) == ("The QT Company Oy", True)
+    assert make_dist.parse_verify(UNSIGNED_216) == (None, False)
+    assert make_dist.crl_urls(SIGNED_216) == [
+        "http://crl3.digicert.com/TS.crl",
+        "http://crl3.digicert.com/CS.crl",
+    ]
+
+
+def test_subject_org_reads_both_forms():
+    """Subject の組織（O）を、2.9-2 の形（/…/O=…/…）と RFC 2253 の形（…,O=…,…）の両方から読む。RFC 2253 の形では、値の中の
+    「\\,」などの印を外し、印の付いた「,」で分けない。O がなければ None"""
+    org = make_dist.subject_org
+    assert org("/C=US/O=DigiCert, Inc./CN=DigiCert Trusted G4") == "DigiCert, Inc."
+    assert org("CN=DigiCert Trusted G4,O=DigiCert\\, Inc.,C=US") == "DigiCert, Inc."
+    assert (
+        org("CN=x,OU=Unit,O=Python Software Foundation") == "Python Software Foundation"
+    )
+    assert (
+        org("CN=a\\\\,O=b\\=c") == "b=c"
+    )  # 「\\\\」は「\\」の文字で、その後の「,」は区切り
+    assert org("CN=Only") is None and org("/C=US/CN=Only") is None
 
 
 def test_parse_verify():
@@ -271,106 +343,286 @@ def test_check_bundle_decides_with_final_crls(tmp_path, monkeypatch):
     bundle, verify, fetch, calls, _ = crl_runner(
         tmp_path, needs, crl_free=["a/nocdp.dll"]
     )
-    monkeypatch.setattr(make_dist, "SIGNERS", [("a/*", "Org")])
-    monkeypatch.setattr(make_dist, "UNSIGNED_FILES", set())
-    counts, problems, urls, count = make_dist.check_bundle(
-        bundle, verify, fetch, tmp_path / "crls.pem"
+    mz = hashlib.sha256(b"MZ").hexdigest()
+    parts = [Part(rel, "L 1.0", "Org", True, mz) for rel in ("a/nocdp.dll", "a/qt.dll")]
+    libraries = {part.path: part.library for part in parts}
+    counts, problems, urls, count, found = make_dist.check_bundle(
+        bundle, verify, fetch, tmp_path / "crls.pem", libraries, parts
     )
     assert urls == ["http://dc/cs.crl"] and count == 2
+    assert found == parts
     assert problems == ["署名の検証が通らない（Org）：a/nocdp.dll"]
     assert counts == {"Org": 1}
     # 最後の確認では、全部の部品に束を渡す
     assert calls[-2:] == [("a/nocdp.dll", True), ("a/qt.dll", True)]
 
 
-def make_bundle(root: Path) -> dict[str, tuple[str | None, bool]]:
-    """決まりどおりの仮のパッケージ（ファイルの中身は空）と、ファイルごとの署名（組織, 検証が通ったか）"""
+# 仮のパッケージの部品：本体のフォルダからの位置 → (ライブラリ, 署名した組織, アプリが使うか)
+FAKE_PARTS = {
+    "python/python.exe": ("Python 3.14.10", "Python Software Foundation", True),
+    "python/python314.dll": ("Python 3.14.10", "Python Software Foundation", True),
+    "python/_ctypes.pyd": ("Python 3.14.10", "Python Software Foundation", True),
+    "python/vcruntime140.dll": ("Python 3.14.10", "Microsoft Corporation", True),
+    "python/msvcp140.dll": ("PySide6_Essentials 6.12.0", "The QT Company Oy", True),
+    f"{SITE_PREFIX}PySide6/Qt6Core.dll": (
+        "PySide6_Essentials 6.12.0",
+        "The QT Company Oy",
+        True,
+    ),
+    f"{SITE_PREFIX}numpy.libs/msvcp140-0123.dll": (
+        "numpy 2.5.4",
+        "Microsoft Corporation",
+        True,
+    ),
+    f"{SITE_PREFIX}numpy/_core/_multiarray_umath.cp314-win_amd64.pyd": (
+        "numpy 2.5.4",
+        "-",
+        True,
+    ),
+    f"{SITE_PREFIX}numpy/random/mtrand.cp314-win_amd64.pyd": (
+        "numpy 2.5.4",
+        "-",
+        False,
+    ),
+    f"{SITE_PREFIX}cv2/cv2.pyd": ("opencv-python-headless 5.0.0.93", "-", True),
+    f"{SITE_PREFIX}pypdfium2_raw/pdfium.dll": ("pypdfium2 5.14.0", "-", True),
+}
+
+
+def make_bundle(root: Path):
+    """台帳どおりの仮のパッケージ（ファイルの中身は位置ごとに違う）。ファイルごとの署名（組織, 検証が通ったか）と、台帳と、
+    部品のライブラリを返す"""
     folder = make_dist.FOLDER
-    site = make_dist.SITE
-    signs = {
-        f"{folder}/python/python.exe": (make_dist.PSF, True),
-        f"{folder}/python/python314.dll": (make_dist.PSF, True),
-        f"{folder}/python/_ctypes.pyd": (make_dist.PSF, True),
-        f"{folder}/python/vcruntime140.dll": (make_dist.MICROSOFT, True),
-        f"{folder}/python/msvcp140.dll": (make_dist.QT, True),
-        f"{site}/PySide6/Qt6Core.dll": (make_dist.QT, True),
-        f"{site}/shiboken6/Shiboken.pyd": (make_dist.QT, True),
-        f"{site}/onnxruntime/capi/onnxruntime.dll": (make_dist.MICROSOFT, True),
-        f"{site}/numpy.libs/msvcp140-0123.dll": (make_dist.MICROSOFT, True),
-    }
-    signs |= {f"{site}/{name}": (None, False) for name in make_dist.UNSIGNED_FILES}
-    for rel in signs:
-        p = root / rel
+    signs, parts = {}, []
+    for rel, (library, signer, used) in FAKE_PARTS.items():
+        p = root / folder / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(b"MZ")
-    (root / site / "numpy" / "__init__.py").write_text("")  # .py は確かめない
-    return signs
+        p.write_bytes(b"MZ" + rel.encode())
+        signs[f"{folder}/{rel}"] = (None, False) if signer == "-" else (signer, True)
+        parts.append(Part(rel, library, signer, used, make_dist.sha256(p)))
+    (root / folder / SITE_PREFIX / "numpy" / "__init__.py").write_text(
+        ""
+    )  # .py は確かめない
+    return signs, parts, {rel: lib for rel, (lib, _, _) in FAKE_PARTS.items()}
 
 
-def test_check_signatures_accepts_bundle_following_rules(tmp_path):
-    signs = make_bundle(tmp_path)
-    counts, problems = make_dist.check_signatures(
-        tmp_path, lambda p: signs[p.relative_to(tmp_path).as_posix()]
+def test_check_signatures_accepts_bundle_following_ledger(tmp_path):
+    """部品が台帳のとおりなら、外れたものはなく、作った部品の台帳は、台帳と同じになる"""
+    signs, parts, libraries = make_bundle(tmp_path)
+    counts, problems, found = make_dist.check_signatures(
+        tmp_path, lambda p: signs[p.relative_to(tmp_path).as_posix()], libraries, parts
     )
     assert problems == []
+    assert set(found) == set(parts) and len(found) == len(parts)
     assert counts == {
-        make_dist.PSF: 3,
-        make_dist.MICROSOFT: 3,
-        make_dist.QT: 3,
-        "署名なし": 38,
+        "Python Software Foundation": 3,
+        "Microsoft Corporation": 2,
+        "The QT Company Oy": 2,
+        "署名なし": 4,
     }
-    assert len(make_dist.UNSIGNED_FILES) == 38
 
 
 @pytest.mark.parametrize(
     ("change", "expected"),
     [
-        # 決めていない署名のない部品が増えた
+        # 台帳にない部品が増えた（ライブラリのバージョンを上げたなど）
         (
-            ("add", "numpy/_core/_new.cp314-win_amd64.pyd", (None, False)),
-            "署名がない：",
+            (
+                "add",
+                f"{SITE_PREFIX}numpy/_core/_new.cp314-win_amd64.pyd",
+                (None, False),
+            ),
+            "台帳にない部品（numpy 2.5.4。署名 -）：",
         ),
         # Python の部品の署名がない
-        (("set", "python/python.exe", (None, False)), "署名がない："),
+        (
+            ("set", "python/python.exe", (None, False)),
+            "台帳と違う（署名した組織：台帳は Python Software Foundation、実際は -）：",
+        ),
         # 発行先が違う
-        (("set", "python/python314.dll", (make_dist.QT, True)), "発行先が違う"),
+        (
+            ("set", "python/python314.dll", ("The QT Company Oy", True)),
+            "台帳と違う（署名した組織：台帳は Python Software Foundation、実際は The QT Company Oy）：",
+        ),
         # 検証が通らない
-        (("set", "python/_ctypes.pyd", (make_dist.PSF, False)), "署名の検証が通らない"),
+        (
+            ("set", "python/_ctypes.pyd", ("Python Software Foundation", False)),
+            "署名の検証が通らない（Python Software Foundation）：",
+        ),
         # 署名の後に書き換えた（2.9-2 は組織を出さない）
         (
             ("set", "python/_ctypes.pyd", ("", False)),
-            "署名の検証が通らない（発行先を読めない）",
+            "署名の検証が通らない（発行先を読めない）：",
         ),
         # 組織を読めないのに検証は通った（照合は甘くしない）
-        (("set", "python/_ctypes.pyd", ("", True)), "発行先が違う"),
-        # 決めた署名のない部品がなくなった（ライブラリのバージョンが変わったなど）
         (
-            ("remove", "pypdfium2_raw/pdfium.dll", None),
-            "決めた署名のない部品が見つからない",
+            ("set", "python/_ctypes.pyd", ("", True)),
+            "台帳と違う（署名した組織：台帳は Python Software Foundation、実際は （読めない））：",
         ),
-        # 署名のない部品のはずのファイルに、決まりにない署名がある
-        (("set", "cv2/cv2.pyd", ("OpenCV", True)), "決まりにない署名"),
+        # 台帳の部品がなくなった（ライブラリのバージョンが変わったなど）
+        (
+            ("remove", f"{SITE_PREFIX}pypdfium2_raw/pdfium.dll", None),
+            "台帳にある部品が見つからない：",
+        ),
+        # 署名のない部品のはずのファイルに、署名がある
+        (
+            ("set", f"{SITE_PREFIX}cv2/cv2.pyd", ("OpenCV", True)),
+            "台帳と違う（署名した組織：台帳は -、実際は OpenCV）：",
+        ),
+        # 中身が変わった（同じ名前で作り直したライブラリなど）
+        (
+            ("write", f"{SITE_PREFIX}pypdfium2_raw/pdfium.dll", None),
+            "台帳と違う（SHA-256：",
+        ),
+        # 入れたライブラリが変わった
+        (
+            ("library", f"{SITE_PREFIX}cv2/cv2.pyd", "opencv-python-headless 5.0.1"),
+            "台帳と違う（ライブラリ：台帳は opencv-python-headless 5.0.0.93、実際は opencv-python-headless 5.0.1）：",
+        ),
     ],
 )
-def test_check_signatures_reports_files_off_rules(tmp_path, change, expected):
-    """決まりから外れたら、そのファイルの名前と理由を返す（make_dist は配布用パッケージを作るのを止める）"""
-    signs = make_bundle(tmp_path)
-    kind, name, value = change
-    base = make_dist.SITE if not name.startswith("python/") else make_dist.FOLDER
-    rel = f"{base}/{name}"
+def test_check_signatures_reports_parts_off_ledger(tmp_path, change, expected):
+    """台帳から外れたら、その部品の位置と理由を返す（make_dist は配布用パッケージを作るのを止める）"""
+    signs, parts, libraries = make_bundle(tmp_path)
+    kind, rel, value = change
+    key = f"{make_dist.FOLDER}/{rel}"
+    target = tmp_path / key
     if kind == "add":
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_bytes(b"MZ")
-        signs[rel] = value
+        target.write_bytes(b"MZ new")
+        signs[key] = value
+        libraries[rel] = "numpy 2.5.4"
     elif kind == "set":
-        signs[rel] = value
+        signs[key] = value
+    elif kind == "write":
+        target.write_bytes(b"MZ changed")
+    elif kind == "library":
+        libraries[rel] = value
     else:
-        (tmp_path / rel).unlink()
-    _, problems = make_dist.check_signatures(
-        tmp_path, lambda p: signs[p.relative_to(tmp_path).as_posix()]
+        target.unlink()
+    _, problems, found = make_dist.check_signatures(
+        tmp_path, lambda p: signs[p.relative_to(tmp_path).as_posix()], libraries, parts
     )
-    assert len(problems) == 1 and problems[0].startswith(expected)
-    assert problems[0].endswith(name)
+    assert problems and problems[0].startswith(expected)
+    assert all(problem.endswith(rel) for problem in problems)
+    if kind == "add":
+        # 台帳になかった部品は、アプリが使う部品として、作った部品の台帳に入れる（--write-parts で書く）
+        assert next(part for part in found if part.path == rel).used
+
+
+@pytest.mark.parametrize("used", [True, False])
+def test_check_signatures_stops_unsigned_used_part_outside_site_packages(
+    tmp_path, used
+):
+    """署名のない部品のうちアプリが使うものは、site-packages の中にあること（起動のときの部品の確認は、site-packages の
+    下の部品だけを確かめるので、外の部品は、台帳に書いてあっても確かめられない）。アプリが使わない部品は、外にあってよい"""
+    signs, parts, libraries = make_bundle(tmp_path)
+    rel = "python/_example.pyd"
+    p = tmp_path / make_dist.FOLDER / rel
+    p.write_bytes(b"MZ example")
+    signs[f"{make_dist.FOLDER}/{rel}"] = (None, False)
+    parts.append(Part(rel, "Python 3.14.10", "-", used, make_dist.sha256(p)))
+    libraries[rel] = "Python 3.14.10"
+    _, problems, _ = make_dist.check_signatures(
+        tmp_path, lambda p: signs[p.relative_to(tmp_path).as_posix()], libraries, parts
+    )
+    expected = f"署名のない部品が site-packages の外にある（起動のときの部品の確認で確かめられない）：{rel}"
+    assert problems == ([expected] if used else [])
+
+
+def test_found_parts_keep_used_of_ledger(tmp_path):
+    """作った部品の台帳は、アプリが使うか（used）を台帳の値のまま残す（--write-parts で書き直しても変わらない）"""
+    signs, parts, libraries = make_bundle(tmp_path)
+    (tmp_path / make_dist.FOLDER / SITE_PREFIX / "cv2" / "cv2.pyd").write_bytes(b"MZ 2")
+    _, _, found = make_dist.check_signatures(
+        tmp_path, lambda p: signs[p.relative_to(tmp_path).as_posix()], libraries, parts
+    )
+    used = {part.path: part.used for part in found}
+    assert used == {part.path: part.used for part in parts}
+    assert used[f"{SITE_PREFIX}numpy/random/mtrand.cp314-win_amd64.pyd"] is False
+
+
+def test_part_libraries(tmp_path):
+    """部品のライブラリ：site-packages の部品は配布物の RECORD、python フォルダにコピーしたランタイムはコピー元、ほかの
+    python フォルダの部品は同梱の Python。どれでもない部品は入れない"""
+    base = tmp_path / make_dist.FOLDER
+    site = base / SITE_PREFIX
+    for rel in ("python/python.exe", "python/msvcp140.dll", f"{SITE_PREFIX}PySide6/msvcp140.dll",
+                f"{SITE_PREFIX}cv2/cv2.pyd", f"{SITE_PREFIX}stray/x.pyd"):  # fmt: skip
+        (base / rel).parent.mkdir(parents=True, exist_ok=True)
+        (base / rel).write_bytes(b"MZ")
+    for name, release, files in (
+        ("PySide6_Essentials", "6.12.0", ["PySide6/msvcp140.dll"]),
+        ("opencv-python-headless", "5.0.0.93", ["cv2/cv2.pyd", "cv2/__init__.py"]),
+    ):
+        info = site / f"{name}-{release}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: {release}\n")
+        (info / "RECORD").write_text("".join(f"{f},,\n" for f in files))
+    copied = {base / "python/msvcp140.dll": site / "PySide6/msvcp140.dll"}
+    assert make_dist.part_libraries(base, copied) == {
+        "python/python.exe": f"Python {make_dist.PYTHON_VERSION}",
+        "python/msvcp140.dll": "PySide6_Essentials 6.12.0",
+        f"{SITE_PREFIX}PySide6/msvcp140.dll": "PySide6_Essentials 6.12.0",
+        f"{SITE_PREFIX}cv2/cv2.pyd": "opencv-python-headless 5.0.0.93",
+    }
+
+
+def test_check_parts_file(tmp_path):
+    """配布用パッケージに、部品の台帳が、リポジトリと同じ中身で入っていなければ止める（アプリが起動のときに読む）"""
+    site = tmp_path / "site"
+    dst = site / "sumikeshi_studio" / PARTS_FILE.name
+    with pytest.raises(SystemExit, match="部品の台帳"):
+        make_dist.check_parts_file(site)
+    dst.parent.mkdir(parents=True)
+    dst.write_bytes(PARTS_FILE.read_bytes() + b"x")
+    with pytest.raises(SystemExit, match="部品の台帳"):
+        make_dist.check_parts_file(site)
+    shutil.copy(PARTS_FILE, dst)
+    make_dist.check_parts_file(site)
+
+
+def test_write_parts_and_public_are_exclusive():
+    """--write-parts（台帳を書き直して止める）と --public（公開用のパッケージ）は、いっしょに指定できない"""
+    with pytest.raises(SystemExit) as e:
+        make_dist.main(["--public", "--write-parts"])
+    assert e.value.code == 2
+
+
+def test_bundle_writes_parts_only_after_checking():
+    """build_bundle は、部品を台帳と比べた後に、その結果で続けるか止めるかを決め（finish_parts）、その後に ZIP の材料を
+    置く"""
+    text = (ROOT / "tools" / "make_dist.py").read_text("utf-8")
+    body = text[text.index("def build_bundle(") : text.index("def pyc_magic_problem(")]
+    order = [
+        "check_parts_file(site)",
+        "check_pyc_magic(base)",
+        "compile_pyc(site)",
+        "check_bundle(",
+        "finish_parts(found, problems, write_parts)",
+        "place_zip_files(",
+        "version_commit(commit, public)",
+    ]
+    assert [body.index(s) for s in order] == sorted(body.index(s) for s in order)
+
+
+def test_finish_parts_stops_when_parts_differ(tmp_path, monkeypatch):
+    """部品が台帳と違えば、違った点を出して止める（台帳にない署名のない部品は、起動のときの部品の確認の対象にならない
+    ため）。--write-parts なら、見つかった部品で台帳を書き直し、違った点を出して止める（ZIP は作らない）。どちらでも
+    なければ、何もせずに返す"""
+    found = [Part("python/a.dll", "lib", "-", True, "0" * 64)]
+    make_dist.finish_parts(found, [], False)
+    with pytest.raises(SystemExit) as stopped:
+        make_dist.finish_parts(found, ["python/a.dll：台帳にない"], False)
+    assert str(stopped.value) == "部品が、台帳と違いました：\npython/a.dll：台帳にない"
+    ledger = tmp_path / "parts.tsv"
+    monkeypatch.setattr(make_dist, "PARTS_FILE", ledger)
+    with pytest.raises(SystemExit) as stopped:
+        make_dist.finish_parts(found, ["python/a.dll：台帳にない"], True)
+    assert ledger.read_text("utf-8") == make_dist.format_parts(found)
+    assert str(stopped.value).startswith(f"部品の台帳を書き直しました（{ledger}）。")
+    assert str(stopped.value).endswith("前の台帳と違った点：\npython/a.dll：台帳にない")
+    with pytest.raises(SystemExit):
+        make_dist.finish_parts(found, [], True)
 
 
 def test_add_site_line(tmp_path):
@@ -390,6 +642,102 @@ def test_add_site_line(tmp_path):
         "#import site",
         "",
     ]
+
+
+def test_compile_pyc_makes_unchecked_hash_pyc_with_fixed_source_path(tmp_path):
+    """site-packages の .py を、unchecked-hash の .pyc にする（頭は .pyc を作った Python の magic と、ハッシュで確かめる印だけの
+    flags 0b01）。埋め込むソースのパスは PYC_SOURCE_DIR からのパスなので、別の場所で作っても同じ中身になる。コンパイルできない
+    .py は、site からの位置を返す（止めない）"""
+    made = []
+    for name in ("a", "b"):
+        site = tmp_path / name / make_dist.PYC_SOURCE_DIR
+        (site / "pkg").mkdir(parents=True)
+        (site / "pkg" / "__init__.py").write_text("X = 1\n")
+        (site / "pkg" / "bad.py").write_text("def (:\n")
+        assert make_dist.compile_pyc(site) == ["pkg/bad.py"]
+        made.append(
+            next((site / "pkg" / "__pycache__").glob("__init__.*.pyc")).read_bytes()
+        )
+    assert made[0] == made[1]
+    pyc = made[0]
+    assert pyc[:4] == importlib.util.MAGIC_NUMBER
+    assert struct.unpack("<I", pyc[4:8])[0] == 0b01
+    code = marshal.loads(pyc[16:])
+    assert code.co_filename.replace("\\", "/") == (
+        f"{make_dist.PYC_SOURCE_DIR}/pkg/__init__.py"
+    )
+
+
+def test_compile_pyc_stops_when_compileall_fails_without_named_file(
+    tmp_path, monkeypatch
+):
+    """compileall が失敗の番号で終わり、コンパイルできなかったファイルの名前を出さないとき（compileall そのものが動かない
+    など）は、.pyc のない配布用パッケージを作らないように止める"""
+
+    def run(args, **_):
+        return make_dist.subprocess.CompletedProcess(args, 1, "", "No module named x")
+
+    monkeypatch.setattr(make_dist.subprocess, "run", run)
+    with pytest.raises(SystemExit, match=".pyc を作れませんでした"):
+        make_dist.compile_pyc(tmp_path)
+
+
+def test_check_pyc_magic_stops_on_other_python(tmp_path):
+    """.pyc を作る Python の magic が、同梱の標準ライブラリの .pyc と違えば止める（同梱の Python は、作った .pyc を使わない）"""
+    (tmp_path / "python").mkdir()
+    with zipfile.ZipFile(tmp_path / make_dist.STDLIB_ZIP, "w") as z:
+        z.writestr("os.pyc", importlib.util.MAGIC_NUMBER + b"\0" * 12)
+    make_dist.check_pyc_magic(tmp_path)
+    with zipfile.ZipFile(tmp_path / make_dist.STDLIB_ZIP, "w") as z:
+        z.writestr("os.pyc", b"\0\0\r\n" + b"\0" * 12)
+    with pytest.raises(SystemExit):
+        make_dist.check_pyc_magic(tmp_path)
+
+
+def test_compile_pyc_uses_one_process(tmp_path, monkeypatch):
+    """.pyc は1つのプロセスで作る（-j 1）。並べて作ると、同じソースから違う .pyc ができることがあり、作るたびに配布用パッケージ
+    の中身が変わるため"""
+    seen = []
+
+    def run(args, **_):
+        seen.append(args)
+        return make_dist.subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(make_dist.subprocess, "run", run)
+    assert make_dist.compile_pyc(tmp_path) == []
+    args = seen[0]
+    assert args[args.index("-j") + 1] == "1"
+
+
+def test_pyc_is_made_by_python_of_the_bundled_version(tmp_path):
+    """.pyc を作る Python は、同梱の Python と同じ版（3.14）にする。同梱の標準ライブラリの .pyc の magic と違えば、作るのを
+    止める（違うと、同梱の Python は作った .pyc を使わない）"""
+    major, minor = make_dist.PYTHON_VERSION.split(".")[:2]
+    assert (sys.version_info.major, sys.version_info.minor) == (int(major), int(minor))
+    assert make_dist.STDLIB_ZIP == f"python/python{major}{minor}.zip"
+    (tmp_path / "python").mkdir()
+    with zipfile.ZipFile(tmp_path / make_dist.STDLIB_ZIP, "w") as z:
+        z.writestr("os.pyc", importlib.util.MAGIC_NUMBER + b"\0" * 12)
+    assert make_dist.pyc_magic_problem(tmp_path) is None
+    with zipfile.ZipFile(tmp_path / make_dist.STDLIB_ZIP, "w") as z:
+        z.writestr("os.pyc", b"\x00\x00\r\n" + b"\0" * 12)
+    assert "版が合いません" in make_dist.pyc_magic_problem(tmp_path)
+
+
+def test_bundle_step_compiles_pyc_after_cleaning():
+    """本体を作る段（build_bundle）は、__pycache__ と作った環境の残りを消し、様式とアイコンを確かめた後に、版を確かめてから
+    .pyc を作る。署名の確認より前に作る（.pyc は署名の対象でない）"""
+    text = (ROOT / "tools" / "make_dist.py").read_text("utf-8")
+    body = text[text.index("def build_bundle(") : text.index("def pyc_magic_problem(")]
+    order = [
+        'for cache in base.rglob("__pycache__"):',
+        "removed = remove_build_leftovers(site)",
+        "check_icons(site)",
+        "check_pyc_magic(base)",
+        "compile_pyc(site)",
+        "check_bundle(",
+    ]
+    assert [body.index(s) for s in order] == sorted(body.index(s) for s in order)
 
 
 def test_remove_build_leftovers(tmp_path):
@@ -431,7 +779,7 @@ def test_pdfium_line_and_dll_check(tmp_path):
     assert make_dist.pdfium_line(tmp_path) == (
         "PDFium: 158.0.8125.0 (pdfium-binaries; built from the source of pypdfium2 5.14.0)"
     )
-    # version.txt の中身（作った日の行は、ツールが version.MADE_PREFIX で探す。時刻は書かない）
+    # version.txt の中身（作った日の行は、アプリが version.MADE_PREFIX で探す。時刻は書かない）
     stamp = datetime(2026, 11, 11, 9, 5)
     text = make_dist.version_file_text(stamp, tmp_path, "a" * 40)
     assert text.split("\r\n") == [
@@ -450,7 +798,7 @@ def test_pdfium_line_and_dll_check(tmp_path):
 
 
 def test_icons_check(tmp_path):
-    """配布用パッケージの site-packages に、ツールのアイコンのファイル（.ico と PNG）がリポジトリと同じ中身で入っていれば
+    """配布用パッケージの site-packages に、アプリのアイコンのファイル（.ico と PNG）がリポジトリと同じ中身で入っていれば
     通り、ないもの・違うものがあれば止める"""
     site = tmp_path / "site"
     dst = site / "sumikeshi_studio" / "icons"
@@ -488,19 +836,32 @@ def test_bundled_forms_check(tmp_path):
         make_dist.check_bundled_forms(tmp_path / "空")
 
 
-def test_not_used_patterns_match_unsigned_files():
-    """nativecheck.NOT_USED（ツールが使わない部品）の型は、どれも UNSIGNED（署名のない部品）のファイルの1つ以上に
-    当たる。ライブラリのバージョンを上げてファイル名が変わり、型がどのファイルにも当たらなくなったら失敗するので、両方を見直す。
-    ツールがそれらを読み込まないことは、test_nativecheck.py で確かめる"""
-    files = [PurePosixPath(f) for f in make_dist.UNSIGNED_FILES]
-    assert [
-        n for n in nativecheck.NOT_USED if not any(f.full_match(n) for f in files)
-    ] == []
+def test_parts_ledger_is_well_formed():
+    """部品の台帳は、位置の順で、位置が重ならず、SHA-256 が64桁の16進である。アプリが使う部品と使わない部品は、名前
+    （nativecheck.part_key。Linux の拡張モジュールとも同じになる名前）でも重ならない（重なると、テストと試験用のパッケージで、
+    読み込んだ部品を見分けられない）"""
+    text = PARTS_FILE.read_text("utf-8")
+    parts = nativecheck.read_parts()
+    assert nativecheck.format_parts(parts) == text
+    assert len({p.path for p in parts}) == len(parts)
+    assert all(re.fullmatch(r"[0-9a-f]{64}", p.sha256) for p in parts)
+    assert all(p.path.lower().endswith(make_dist.PE_SUFFIXES) for p in parts)
+    keys = {
+        used: {nativecheck.part_key(p.path) for p in parts if p.used == used}
+        for used in (True, False)
+    }
+    assert keys[True] & keys[False] == set()
+    # アプリが使わないとした部品は、site-packages の部品だけ（python フォルダの部品は、Python が読み込む）
+    assert all(p.path.startswith(SITE_PREFIX) for p in parts if not p.used)
+    # 署名がなくアプリが使う部品も、site-packages の部品だけ（起動のときの部品の確認は、site-packages の下だけを確かめる）
+    assert all(
+        p.path.startswith(SITE_PREFIX) for p in parts if p.used and p.signer == "-"
+    )
 
 
 def test_repo_licenses_and_targets_agree():
     """リポジトリの licenses/ の全文には、どれも対応表の行があり、対応表の全文はどれもある。原文のまま置く全文の
-    SHA-256 は記録と同じ。リポジトリの直下の LICENSE は AGPL-3.0 の原文で、pyproject.toml がツールのライセンスを
+    SHA-256 は記録と同じ。リポジトリの直下の LICENSE は AGPL-3.0 の原文で、pyproject.toml がアプリのライセンスを
     AGPL-3.0-only とし、LICENSE と追加の許可（第7条）のファイルを配布物に入れる。配布の README（日本語版・英語版）は、
     GPL・LGPL の全文の場所を書いている"""
     src = make_dist.ROOT / "licenses"
@@ -529,7 +890,7 @@ def test_repo_licenses_and_targets_agree():
     )
     assert "Additional permission under GNU AGPL version 3 section 7" in exception
     for readme_name in make_dist.README_FILES:
-        readme = (make_dist.ROOT / "windows" / readme_name).read_text("utf-8-sig")
+        readme = (make_dist.ZIP_FILES / readme_name).read_text("utf-8-sig")
         for name in ("GPL-3.0.txt", "LGPL-3.0.txt"):
             assert f"{make_dist.LICENSE_DIR}\\{name}" in readme
 
@@ -609,7 +970,7 @@ ROWS = [
 def test_make_licenses_copies_texts_and_writes_index(tmp_path):
     """リポジトリの全文と、配布物ごとのライセンスのファイル（配布物の名前のフォルダ）をコピーし、配布物ごとのバージョン・
     ライセンス・全文の場所の一覧を書く。ファイルの型の対象は、そのファイルを持つ配布物（python フォルダなら Python）に
-    付ける。ツール自身の配布物も、ほかの配布物と同じに一覧に入れる"""
+    付ける。アプリ自身の配布物も、ほかの配布物と同じに一覧に入れる"""
     base, site, src = license_setup(tmp_path, ROWS)
     index = make_dist.make_licenses(base, site, src)
     dest = base / make_dist.LICENSE_DIR
@@ -827,7 +1188,7 @@ def test_make_licenses_checks_original_texts(tmp_path):
     ],
 )
 def test_make_licenses_checks_project_license(tmp_path, name, change, expected):
-    """リポジトリの直下の LICENSE（ツールのライセンス）が AGPL-3.0 の原文と違うか、ないとき、追加の許可のファイルが
+    """リポジトリの直下の LICENSE（アプリのライセンス）が AGPL-3.0 の原文と違うか、ないとき、追加の許可のファイルが
     ないときは止める"""
     base, site, src = license_setup(tmp_path, ROWS)
     if change is None:
@@ -840,7 +1201,7 @@ def test_make_licenses_checks_project_license(tmp_path, name, change, expected):
 
 
 def test_make_licenses_needs_project_license_files_in_bundle(tmp_path):
-    """配布用パッケージに入るツール自身の配布物に、LICENSE と追加の許可のファイルがなければ止める（pyproject.toml の
+    """配布用パッケージに入るアプリ自身の配布物に、LICENSE と追加の許可のファイルがなければ止める（pyproject.toml の
     license-files から外れたとき）"""
     base, site, src = license_setup(tmp_path, ROWS)
     record = site / "sumikeshi_studio-0.1.0.dist-info" / "RECORD"
@@ -854,7 +1215,7 @@ def test_make_licenses_needs_project_license_files_in_bundle(tmp_path):
     with pytest.raises(
         SystemExit,
         match=re.escape(
-            "ツール自身の配布物（sumikeshi-studio）に、LICENSE-EXCEPTION.txt がありません"
+            "アプリ自身の配布物（sumikeshi-studio）に、LICENSE-EXCEPTION.txt がありません"
         ),
     ):
         make_dist.make_licenses(base, site, src)
@@ -885,13 +1246,14 @@ def test_vc_runtime_versions(tmp_path):
 
 
 def test_names_of_bundle():
-    """配布用パッケージの名前：ZIP は sumikeshi-studio-<バージョン>-<日付>-win64.zip、中の先頭のフォルダは sumikeshi-studio、
-    本体の ZIP は app/app.zip、その値は app/app.json。中のファイルとフォルダの名前は英語。windows/ の配置のまま入れるので、
+    """配布用パッケージの名前：ZIP は sumikeshi-studio-<バージョン>-win64.zip（日付は入れない）、中の先頭のフォルダは sumikeshi-studio、
+    本体の ZIP は app/app.zip、その値は app/app.json。中のファイルとフォルダの名前は英語。packaging/zip/ の配置のまま入れるので、
     一番上にはダブルクリックする .bat と README だけを置き、PowerShell のスクリプトは scripts/ に置く"""
     assert (make_dist.NAME, make_dist.FOLDER) == (
         "sumikeshi-studio",
         "sumikeshi-studio",
     )
+    assert make_dist.package_name() == f"sumikeshi-studio-{__version__}-win64"
     assert (make_dist.APP_DIR, make_dist.APP_ZIP, make_dist.APP_JSON) == (
         "app",
         "app.zip",
@@ -899,13 +1261,15 @@ def test_names_of_bundle():
     )
     assert (make_dist.LICENSE_DIR, version.VERSION_FILE) == ("licenses", "version.txt")
     assert make_dist.README_FILES == ("README-ja.txt", "README-en.txt")
-    windows = make_dist.ROOT / "windows"
-    names = [p.relative_to(windows).as_posix() for p in windows.rglob("*")]
+    assert make_dist.ZIP_FILES == ZIP_FILES
+    names = [p.relative_to(ZIP_FILES).as_posix() for p in ZIP_FILES.rglob("*")]
     assert sorted(names) == [
         "README-en.txt",
         "README-ja.txt",
         "install.bat",
         "scripts",
+        "scripts/common.ps1",
+        "scripts/find_powershell.bat",
         "scripts/install.ps1",
         "scripts/uninstall.ps1",
         "start.bat",
@@ -914,15 +1278,15 @@ def test_names_of_bundle():
     ]
 
 
-def test_windows_files_are_placed_in_outer_or_app(tmp_path):
-    """windows/ のファイルは、表（WINDOWS_PLACES）のとおり、外（ツールの利用者が展開して install.bat を動かすもの）と本体
-    （導入先のフォルダになる app.zip）に入れる：導入のスクリプトは外だけ、アンインストールと起動の .bat は本体だけ、README は
-    両方。表に書いていないファイルが windows/ にあるか、表のファイルが windows/ になければ、作らずに止める"""
-    windows = make_dist.ROOT / "windows"
+def test_zip_files_are_placed_in_outer_or_app(tmp_path):
+    """packaging/zip/ のファイルは、表（ZIP_PLACES）のとおり、外（アプリの利用者が展開して install.bat を動かすもの）と本体
+    （導入先のフォルダになる app.zip）に入れる：導入のスクリプトは外だけ、アンインストールと起動の .bat は本体だけ、README と、
+    導入とアンインストールのスクリプトが読み込む common.ps1 と、install.bat と uninstall.bat が呼ぶ find_powershell.bat は
+    両方。表に書いていないファイルが packaging/zip/ にあるか、表のファイルが packaging/zip/ になければ、作らずに止める"""
     files = {
-        p.relative_to(windows).as_posix() for p in windows.rglob("*") if p.is_file()
+        p.relative_to(ZIP_FILES).as_posix() for p in ZIP_FILES.rglob("*") if p.is_file()
     }
-    places = make_dist.WINDOWS_PLACES
+    places = make_dist.ZIP_PLACES
     assert set(places) == files
     outer, app = make_dist.OUTER, make_dist.APP
     assert {f for f, where in places.items() if where == (outer,)} == {
@@ -935,10 +1299,12 @@ def test_windows_files_are_placed_in_outer_or_app(tmp_path):
         "start.bat",
         "sumikeshi-cli.bat",
     }
-    assert {f for f, where in places.items() if set(where) == {outer, app}} == set(
-        make_dist.README_FILES
-    )
-    make_dist.place_windows_files(windows, tmp_path / "app", tmp_path / "outer")
+    assert {f for f, where in places.items() if set(where) == {outer, app}} == {
+        *make_dist.README_FILES,
+        "scripts/common.ps1",
+        "scripts/find_powershell.bat",
+    }
+    make_dist.place_zip_files(ZIP_FILES, tmp_path / "app", tmp_path / "outer")
     got = {
         place: sorted(
             p.relative_to(tmp_path / place).as_posix()
@@ -952,13 +1318,13 @@ def test_windows_files_are_placed_in_outer_or_app(tmp_path):
         "app": sorted(f for f, where in places.items() if app in where),
     }
     assert (tmp_path / "outer" / "scripts" / "install.ps1").read_bytes() == (
-        windows / "scripts" / "install.ps1"
+        ZIP_FILES / "scripts" / "install.ps1"
     ).read_bytes()
-    extra = tmp_path / "windows"
-    shutil.copytree(windows, extra)
+    extra = tmp_path / "zip"
+    shutil.copytree(ZIP_FILES, extra)
     (extra / "extra.bat").write_text("@echo off")
     with pytest.raises(SystemExit, match="extra.bat"):
-        make_dist.place_windows_files(extra, tmp_path / "a2", tmp_path / "o2")
+        make_dist.place_zip_files(extra, tmp_path / "a2", tmp_path / "o2")
 
 
 @pytest.mark.parametrize(
@@ -1043,7 +1409,7 @@ def test_write_package_zip_stores_app_zip_without_compressing(tmp_path):
 
 
 def test_version_is_the_same_everywhere():
-    """ツールのバージョンは、pyproject.toml の version と __version__ と uv.lock の sumikeshi-studio の version で
+    """アプリのバージョンは、pyproject.toml の version と __version__ と uv.lock の sumikeshi-studio の version で
     同じ。バージョンを上げるときに、どれかを書き換え忘れないため"""
     import tomllib
 
@@ -1104,6 +1470,32 @@ def test_source_commit_with_uncommitted_changes(repo):
     assert make_dist.source_commit(repo) == f"{head} (uncommitted changes)"
 
 
+def test_public_package_stops_on_untracked_files_in_src(repo, monkeypatch):
+    """公開用のパッケージは、src/ に git が追跡していないファイル（無視されたファイルも含む。__pycache__ の中のほか）があれば、
+    作り始める前に止める（uv build がそのファイルをアプリの配布物に入れ、公開のリポジトリの同じタグにないファイルが入る
+    ため）。公開用でない配布用パッケージは止めない"""
+    package = repo / "src" / "sumikeshi_studio"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (repo / ".gitignore").write_text("core.*\n__pycache__/\n")
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "src")
+    (package / "__pycache__").mkdir()
+    (package / "__pycache__" / "x.cpython-314.pyc").write_bytes(b"")
+    monkeypatch.setattr(make_dist, "ROOT", repo)
+    monkeypatch.setattr(make_dist, "source_commit", lambda: "c" * 40)
+    assert make_dist.start(True)[1] == "c" * 40
+    (package / "stray.txt").write_text("x")
+    (package / "core.12345").write_bytes(b"")
+    with pytest.raises(SystemExit) as stopped:
+        make_dist.start(True)
+    assert str(stopped.value) == (
+        "src/ に git が追跡していないファイルがあるので、公開用のパッケージを作りません（消すか、コミットしてから作る）："
+        "src/sumikeshi_studio/core.12345、src/sumikeshi_studio/stray.txt"
+    )
+    assert make_dist.start(False)[1] == "c" * 40
+
+
 def test_source_commit_outside_repository(tmp_path, monkeypatch):
     """git のリポジトリでない・git がないときは unknown（配布用パッケージを作るのは止めない）"""
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
@@ -1140,8 +1532,29 @@ def test_public_package_writes_source_without_commit(monkeypatch, tmp_path):
     ]
 
 
-def test_public_package_needs_committed_tree(monkeypatch):
-    """公開用のパッケージは、コミットしていない変更があるときと、元のコミットが分からないときは、作り始める前に止める"""
+def test_public_package_does_not_write_commit(monkeypatch, tmp_path):
+    """--public は、build_bundle に公開用であることを渡し、公開用のパッケージの version.txt には元のコミットを書かない
+    （version_commit。公開用でなければ書く）"""
+    monkeypatch.setattr(make_dist, "OUT_DIR", tmp_path / "dist")
+    monkeypatch.setattr(
+        make_dist, "start", lambda public: (datetime(2026, 12, 2), "c" * 40)
+    )
+    seen = []
+
+    def build(work, stamp, commit, public, write_parts):
+        seen.append((commit, public, make_dist.version_commit(commit, public)))
+        raise SystemExit("試験のため止める")
+
+    monkeypatch.setattr(make_dist, "build_bundle", build)
+    for argv, public in (([], False), (["--public"], True)):
+        with pytest.raises(SystemExit, match="試験のため止める"):
+            make_dist.main(argv)
+    assert seen == [("c" * 40, False, "c" * 40), ("c" * 40, True, None)]
+
+
+def test_public_package_needs_committed_tree(monkeypatch, tmp_path):
+    """公開用のパッケージは、コミットしていない変更があるときと、元のコミットが分からないときは、作り始める前に止める
+    （dist/ に同じ名前の ZIP がないときの理由。出力先は、手元の dist/ でなく一時のフォルダにする）"""
     assert make_dist.public_commit_problem("c" * 40) is None
     assert "コミットしていない変更" in make_dist.public_commit_problem(
         "c" * 40 + " (uncommitted changes)"
@@ -1151,8 +1564,97 @@ def test_public_package_needs_committed_tree(monkeypatch):
         make_dist, "source_commit", lambda: "c" * 40 + " (uncommitted changes)"
     )
     monkeypatch.setattr(make_dist, "signature_tool", lambda: pytest.fail("作り始めた"))
+    assert make_dist.OUT_DIR == tmp_path / "dist"
     with pytest.raises(SystemExit, match="コミットしていない変更"):
         make_dist.main(["--public"])
+
+
+def test_sha256_reads_large_files_in_parts(tmp_path):
+    """ファイルの SHA-256 は、少しずつ読んでも、全体を一度に読んだときと同じ（読む単位の 1MB を超えるファイルと空のファイル）"""
+    data = bytes(range(256)) * 9000  # 約 2.2MB
+    path = tmp_path / "a.bin"
+    path.write_bytes(data)
+    assert make_dist.sha256(path) == hashlib.sha256(data).hexdigest()
+    empty = tmp_path / "empty"
+    empty.write_bytes(b"")
+    assert make_dist.sha256(empty) == hashlib.sha256(b"").hexdigest()
+
+
+def test_main_builds_bundle_then_writes_zip(tmp_path, monkeypatch, capsys):
+    """main は、本体と外のフォルダを作り（build_bundle）、本体を app/app.zip に、外を配布用パッケージの ZIP にまとめ
+    （write_distribution）、値を出す（report）。app.json は app.zip の大きさ・SHA-256・ファイルの数を書く"""
+    monkeypatch.setattr(make_dist, "OUT_DIR", tmp_path / "dist")
+    monkeypatch.setattr(
+        make_dist, "start", lambda public: (datetime(2026, 11, 29, 12, 0), "c" * 40)
+    )
+
+    def build(work, stamp, commit, public, write_parts):
+        assert write_parts is False
+        base = work / "bundle" / make_dist.FOLDER
+        outer = work / "outer" / make_dist.FOLDER
+        (base / "python").mkdir(parents=True)
+        (base / "python" / "python.exe").write_bytes(b"MZ")
+        outer.mkdir(parents=True)
+        (outer / "install.bat").write_bytes(b"@echo off\r\n")
+        return make_dist.Bundle(
+            base=base,
+            outer=outer,
+            copied={},
+            runtimes={},
+            removed=[],
+            pruned=[],
+            counts=Counter(),
+            crl_list=[],
+            crl_rounds=1,
+            license_count=0,
+        )
+
+    monkeypatch.setattr(make_dist, "build_bundle", build)
+    make_dist.main([])
+    zip_path = tmp_path / "dist" / f"{make_dist.NAME}-{__version__}-win64.zip"
+    with zipfile.ZipFile(zip_path) as z:
+        files = sorted(n for n in z.namelist() if not n.endswith("/"))
+        app_zip = z.read(f"{make_dist.FOLDER}/app/app.zip")
+        app_json = json.loads(z.read(f"{make_dist.FOLDER}/app/app.json"))
+    assert files == [
+        f"{make_dist.FOLDER}/app/app.json",
+        f"{make_dist.FOLDER}/app/app.zip",
+        f"{make_dist.FOLDER}/install.bat",
+    ]
+    assert app_json["sha256"] == hashlib.sha256(app_zip).hexdigest()
+    assert app_json["files"] == 1 and app_json["bytes"] == len(app_zip)
+    assert zipfile.ZipFile(io.BytesIO(app_zip)).namelist() == ["python/python.exe"]
+    out = capsys.readouterr().out
+    assert str(zip_path) in out and "コンパイルできなかった .py：なし" in out
+
+
+def test_main_refuses_existing_zip(tmp_path, monkeypatch):
+    """main は、dist/ に同じ名前の ZIP があれば、作り始める前に止める（名前に日付を入れないので、作り直すと、前に配ったものと
+    同じ名前の、中身の違うファイルになるため）。部品の台帳を書き直すだけのとき（ZIP を書かない）は止めない"""
+    monkeypatch.setattr(make_dist, "OUT_DIR", tmp_path / "dist")
+    (tmp_path / "dist").mkdir()
+    zip_path = tmp_path / "dist" / f"{make_dist.NAME}-{__version__}-win64.zip"
+    zip_path.write_bytes(b"old")
+    monkeypatch.setattr(make_dist, "start", lambda public: pytest.fail("作り始めた"))
+    with pytest.raises(SystemExit) as stopped:
+        make_dist.main([])
+    assert f"同じ名前のファイルがあるので、作りません：{zip_path.name}" in str(
+        stopped.value
+    )
+    assert "移すか消してから" in str(stopped.value)
+    assert zip_path.read_bytes() == b"old"
+    started = []
+    monkeypatch.setattr(
+        make_dist,
+        "start",
+        lambda public: started.append(public) or (datetime(2026, 11, 29), "c" * 40),
+    )
+    monkeypatch.setattr(
+        make_dist, "build_bundle", lambda *a: sys.exit("台帳を書き直しました")
+    )
+    with pytest.raises(SystemExit, match="台帳を書き直しました"):
+        make_dist.main(["--write-parts"])
+    assert started == [False]
 
 
 # ---- 配布用パッケージに入れる PySide6 の部品
@@ -1331,16 +1833,16 @@ def test_prune_pyside_stops_when_kept_dll_needs_removed_one(tmp_path):
 
 
 def test_ffmpeg_of_opencv_is_left_out():
-    """OpenCV の動画の部品（FFmpeg を含む）は配布用パッケージから除くので、署名のない部品の一覧にも、ツールが使わない部品の
+    """OpenCV の動画の部品（FFmpeg を含む）は配布用パッケージから除くので、署名のない部品の一覧にも、アプリが使わない部品の
     一覧にも書かない"""
     name = PurePosixPath("cv2/opencv_videoio_ffmpeg500_64.dll")
     assert any(name.full_match(p) for p in make_dist.SITE_UNUSED_FILES)
     assert not any(
         PurePosixPath(f).full_match(p)
-        for f in make_dist.UNSIGNED_FILES
+        for f in nativecheck.UNSIGNED_FILES
         for p in make_dist.SITE_UNUSED_FILES
     )
-    assert not any(name.full_match(p) for p in nativecheck.NOT_USED)
+    assert nativecheck.part_key(str(name)) not in nativecheck.NOT_USED_KEYS
 
 
 def test_pure_python_packages_and_yaml_c_part_are_left_out():
@@ -1351,14 +1853,14 @@ def test_pure_python_packages_and_yaml_c_part_are_left_out():
     assert any(name.full_match(p) for p in make_dist.SITE_UNUSED_FILES)
     assert not [
         f
-        for f in make_dist.UNSIGNED_FILES
+        for f in nativecheck.UNSIGNED_FILES
         if f.startswith(("charset_normalizer/", "yaml/"))
     ]
-    assert not any(
-        PurePosixPath(f).full_match(p)
+    assert not [
+        f
         for f in ("charset_normalizer/md.cp314-win_amd64.pyd", str(name))
-        for p in nativecheck.NOT_USED
-    )
+        if nativecheck.part_key(f) in nativecheck.NOT_USED_KEYS
+    ]
 
 
 def test_pure_hashes_come_from_lock():
@@ -1408,10 +1910,50 @@ def test_keep_pure_hashes_rewrites_only_the_package():
         make_dist.keep_pure_hashes(requirements, {"pyyaml": "sha256:x"})
 
 
+def test_usage_files_are_placed_in_both(tmp_path):
+    """インストールの形によらない使い方の説明（packaging/ の USAGE-ja.txt・USAGE-en.txt）は、外と本体の両方の一番上に入れる。
+    配布の README は、先頭（最初の見出しより前）で使い方の説明のファイルを示す。見出しが同じ節は、中身を分けた2つ（起動と、
+    Windows に止められたとき）だけにする（同じ説明を2か所に書かないため）"""
+    assert make_dist.USAGE_DIR == ROOT / "packaging"
+    assert make_dist.USAGE_FILES == ("USAGE-ja.txt", "USAGE-en.txt")
+    app, outer = tmp_path / "app", tmp_path / "outer"
+    app.mkdir()
+    outer.mkdir()
+    make_dist.place_usage_files(make_dist.USAGE_DIR, app, outer)
+    for name in make_dist.USAGE_FILES:
+        data = (make_dist.USAGE_DIR / name).read_bytes()
+        assert (app / name).read_bytes() == data == (outer / name).read_bytes()
+        assert data.startswith(b"\xef\xbb\xbf") and b"\r\n" not in data
+    titles = {
+        "USAGE-ja.txt": f"{texts.Common.APP_NAME.ja}（Sumikeshi Studio）使い方",
+        "USAGE-en.txt": f"Sumikeshi Studio ({texts.Common.APP_NAME.ja}) user guide",
+    }
+    marks = {"README-ja.txt": "■ ", "README-en.txt": "== "}
+    shared = {
+        "README-ja.txt": {"起動", "Windows にアプリを止められたとき"},
+        "README-en.txt": {"Starting the app", "When Windows blocks the app"},
+    }
+    for readme, usage in zip(
+        make_dist.README_FILES, make_dist.USAGE_FILES, strict=True
+    ):
+        usage_text = (make_dist.USAGE_DIR / usage).read_text("utf-8-sig")
+        readme_text = (ZIP_FILES / readme).read_text("utf-8-sig")
+        assert usage_text.startswith(titles[usage]), usage
+        mark = marks[readme]
+        assert usage in readme_text.split("\n" + mark, 1)[0], readme
+
+        def heads(text, mark=mark):
+            return {
+                line[len(mark) :] for line in text.splitlines() if line.startswith(mark)
+            }
+
+        assert heads(readme_text) & heads(usage_text) == shared[readme]
+
+
 def test_readmes_point_to_public_source():
-    """配布の README（日本語版・英語版）は、題名にツールの名前を日本語と英語で書き、この配布用パッケージに対応するソースの
+    """配布の README（日本語版・英語版）は、題名にアプリの名前を日本語と英語で書き、この配布用パッケージに対応するソースの
     場所として、公開のリポジトリと、version.txt の Source の行（公開のリポジトリの同じバージョンのタグ）を示す"""
-    dist = make_dist.ROOT / "windows"
+    dist = ZIP_FILES
     titles = {
         "README-ja.txt": f"{texts.Common.APP_NAME.ja}（Sumikeshi Studio）配布用パッケージ",
         "README-en.txt": f"Sumikeshi Studio ({texts.Common.APP_NAME.ja}) distribution package",

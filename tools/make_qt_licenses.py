@@ -42,8 +42,8 @@ CORE = "python/Lib/site-packages/PySide6/Qt6Core.dll"
 GUI = "python/Lib/site-packages/PySide6/Qt6Gui.dll"
 NETWORK = "python/Lib/site-packages/PySide6/Qt6Network.dll"
 QWINDOWS = "python/Lib/site-packages/PySide6/plugins/platforms/qwindows.dll"
-# 入れる部品の Id → 入っている配布用パッケージの DLL（targets.tsv の対象。この順に書く）。qt_attribution.json の QtUsage と、
-# DLL の中の文字列で確かめた。文字列で見えない部品は、QtUsage に Windows を除く条件がないものを入れた
+# 入れる部品の Id → 入っている配布用パッケージの DLL（targets.tsv の対象。この順に書く）。入れるかは、qt_attribution.json の
+# QtUsage と、DLL の中の文字列で決める。文字列で見えない部品は、QtUsage に Windows を除く条件がなければ入れる
 INCLUDED = {
     # Qt6Core
     "blake2": [CORE],

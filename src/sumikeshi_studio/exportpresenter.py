@@ -259,8 +259,8 @@ def export_result(
     too_long: Sequence[Document] = (),
 ) -> ExportResult:
     """出力の結果の画面の文・警告にするか・フォルダを開くボタン。results・problems は、出力したファイルごとの結果の
-    文と、「⚠」「✗」にしたか。log_dir は作業ログのフォルダ（worklog.log_dir()。パスを組み立てるだけでフォルダは
-    作らないので、警告にしないときも求めてよい）。too_long は、出力先のパスが長すぎて出力しなかったファイル"""
+    文と、「⚠」「✗」にしたか。log_dir は示す作業ログのフォルダ（worklog.shown_log_dir()。パスを組み立てるだけでフォルダ
+    は作らないので、警告にしないときも求めてよい）。too_long は、出力先のパスが長すぎて出力しなかったファイル"""
     skipped = [skipped_text(d) for d in skipped_docs(docs)]
     skipped += [too_long_result(d) for d in too_long]
     # 全ページを削除したファイルは、意図した操作なので「⚠」「✗」にしない

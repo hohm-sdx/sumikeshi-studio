@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Hideki Ohmura
 # SPDX-License-Identifier: AGPL-3.0-only
-"""解析を速くした4つの計算のテスト
+"""解析を速くする4つの計算のテスト
 
 - 傾きの推定（imaging.estimate_skew）：直線の近くの画素を、全部の画素からではなく、直線の両端の行の範囲から選ぶ。
   描いた線の角度との差と、MAX_SKEW_DEG 以上傾いた線を使わないことを確かめる。
@@ -62,7 +62,7 @@ SKEW_CASES = {
 
 
 # 描いた線の角度と、求めた傾きの差の上限（度）。長さ約1100画素の線では、端の1画素のずれが約0.05度になる
-# （2026-11-18 に測った差は、太さ7画素の線で最大0.08度）
+# （上限は、端の約3画素のずれに当たる。線が太いと、端の位置の推定がずれやすいため）
 SKEW_TOLERANCE = 0.15
 
 
@@ -114,7 +114,7 @@ def mask_points(radius: float) -> tuple[np.ndarray, np.ndarray]:
 
 @pytest.mark.parametrize("radius", [24, 10])
 def test_nearby_mask_matches_reference(radius):
-    """比べてよい組の行列が、前の式と、要素・形・型とも同じになる"""
+    """比べてよい組の行列が、参照の式（reference_mask）と、要素・形・型とも同じになる"""
     proj, pp = mask_points(radius)
     expected = reference_mask(proj, pp, radius)
     got = align._nearby_mask(proj, pp, radius)
@@ -129,7 +129,7 @@ def test_nearby_mask_matches_reference(radius):
 
 
 def test_nearby_mask_with_no_points():
-    """点が0個の側があるときと、移した点がどれもページの点の範囲の外か数でないときは、その形の0の行列（前の式と
+    """点が0個の側があるときと、移した点がどれもページの点の範囲の外か数でないときは、その形の0の行列（参照の式と
     同じ）"""
     pts = np.float32([[1, 2], [3, 4]])
     none = np.zeros((0, 2), np.float32)

@@ -15,7 +15,9 @@ import pytest
 from test_structure import JAPANESE_TEXT
 
 ROOT = Path(__file__).resolve().parents[1]
-SETUP = ROOT / "windows" / "scripts" / "install.ps1"
+SETUP = ROOT / "packaging" / "zip" / "scripts" / "install.ps1"
+# 言語を決める処理（install.ps1 と uninstall.ps1 が読み込む共通の処理）
+COMMON = SETUP.with_name("common.ps1")
 # Msg "日本語の文" "英語の文"（PowerShell の二重引用符の文字列。` はエスケープ文字）。WinMsg は、Windows の
 # 表示の言語で選ぶもの（ショートカットの名前と説明）
 MSG = re.compile(r'(?:Win)?Msg "((?:[^"`]|`.)*)" "((?:[^"`]|`.)*)"')
@@ -27,6 +29,9 @@ NOT_MESSAGES = {
     ),
     "$AppNames = @(": (
         "ショートカットの名前（もう一方の言語の名前のものを消すので、言語によらず両方の言語の名前を並べる）"
+    ),
+    "$CommonMissing = @(": (
+        "common.ps1 を読み込めなかったときの文（文の言語を選ぶ Msg が common.ps1 にあるので、両方の言語を並べる）"
     ),
 }
 
@@ -80,13 +85,12 @@ def test_message_problems_finds_mistakes():
 
 
 def test_setup_chooses_language_like_the_tool():
-    """導入の言語は、ツールと同じ順に決める：引数（管理者権限で起動し直したとき）、環境変数、起動の画面で選んだ言語
-    （設定のファイル）、Windows の表示の言語。Msg は、言語を決めた後に定義する"""
-    text = read(SETUP)
+    """導入の言語は、アプリと同じ順に決める：引数（管理者権限で起動し直したとき）、環境変数、起動の画面で選んだ言語
+    （設定のファイル）、Windows の表示の言語（共通の処理 common.ps1 の Get-Language）。install.ps1 は、言語を決めてから文を出す"""
+    text = read(COMMON)
     order = [
-        "$Lang = $Language",
-        "$Lang = $env:SUMIKESHI_STUDIO_LANGUAGE",
-        "$Lang = Get-SavedLanguage",
+        "foreach ($Value in @($Requested, $env:SUMIKESHI_STUDIO_LANGUAGE)) {",
+        "$Saved = Get-SavedLanguage",
         "(Get-UICulture).TwoLetterISOLanguageName",
         "function Msg(",
     ]
@@ -94,42 +98,8 @@ def test_setup_chooses_language_like_the_tool():
     assert places == sorted(places)
     assert '$Dir = Join-Path $env:APPDATA "SumikeshiStudio"' in text
     assert text.index("function Msg(") < text.index("(Msg ")
-
-
-def test_dist_setup_passes_language_to_nativecheck():
-    """導入は、部品の確認（nativecheck）を起動する前に、決めた言語を環境変数に入れる"""
-    text = read(SETUP)
-    assert text.index("$env:SUMIKESHI_STUDIO_LANGUAGE = $Lang") < text.index(
-        '"sumikeshi_studio.nativecheck")'
-    )
-
-
-def test_setup_runs_forminstall_and_continues():
-    """自分だけの導入は、決めた言語を環境変数に入れた後、導入先の Python で、サンプルの様式を入れる処理
-    （sumikeshi_studio.forminstall）を呼ぶ。終了の番号が 0 でなくても止めず、その番号を示して続ける。すべてのユーザー
-    向けの管理者権限の段階では呼ばない（利用者ごとのことは、各利用者の最初の起動で行う）"""
-    text = read(SETUP)
-    call = '$Code = Invoke-Python (Join-Path $Dir "python\\python.exe") $FormArguments'
-    assert text.count(call) == 1
-    assert text.index("$env:SUMIKESHI_STUDIO_LANGUAGE = $Lang") < text.index(call)
-    per_user = text[
-        text.index("function Install-PerUser") : text.index("function Install-AllUsers")
-    ]
-    assert call in per_user
-    assert (
-        "forminstall"
-        not in text[
-            text.index("function Install-AllUsers") : text.index(
-                "function Invoke-Python"
-            )
-        ]
-    )
-    line = text[text.index(call) :].splitlines()[1]
-    assert line.lstrip().startswith("if ($Code -ne 0) { Write-Host (")
-    assert not re.search(
-        r"\b(exit|throw|return)\b", MSG.sub("", line)
-    )  # 文の外に、止める命令がない
-    assert "-f $Code" in line  # 終了の番号を文に入れて示す
+    setup = read(SETUP)
+    assert setup.index("$Lang = Get-Language $Language") < setup.index("(Msg ")
 
 
 def ps_patterns(text: str) -> tuple[re.Pattern, re.Pattern]:
@@ -160,7 +130,7 @@ def test_setup_reads_language_written_by_tool(tmp_path):
 
     from sumikeshi_studio import i18n, prefs
 
-    text = read(SETUP)
+    text = read(COMMON)
     s = QtCore.QSettings(
         str(tmp_path / prefs.INI_NAME), QtCore.QSettings.Format.IniFormat
     )

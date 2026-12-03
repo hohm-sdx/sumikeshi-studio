@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import formstore, texts, wording
+from . import formstore, texts
 from .formstore import FolderChoice, FormSpec, Loaded, Problem
 from .message import Join, Msg, TextError
 from .texts import Common, Forms
@@ -112,7 +112,7 @@ def list_actions(
     """様式の一覧で選んだ行（選んでいなければ、どれも None）と、様式を読み書きしている途中か（busy）から、
     ボタンを押せるかと一覧の下の文を決める"""
     idle = not busy
-    # 新しいバージョンのツールで保存された様式は、編集・置き換え・削除のどれもしない
+    # 新しいバージョンのアプリで保存された様式は、編集・置き換え・削除のどれもしない
     # （古いバージョンの判断で、新しいバージョンで足した項目や新しい様式を消さないため）
     newer = (spec is not None and not spec.editable) or (
         problem is not None and problem.newer
@@ -137,6 +137,15 @@ def list_actions(
 def can_blackout(loaded: Loaded | None, loading: bool) -> bool:
     """墨消しの画面を開ける：様式を読み終わり、この PC で使う様式をすべて読めた"""
     return not loading and loaded is not None and loaded.blocking_text() is None
+
+
+def can_edit_forms(ready: bool, folder_busy: bool) -> bool:
+    """様式の編集の画面を開ける：起動の準備が成功して終わり、様式のフォルダを確かめる・コピーする途中でない
+
+    様式の編集の画面は、起動の準備で Windows に止められていないかを確かめる部品（numpy など）を読み込むので、
+    確かめる前（準備の途中）と、準備に失敗したときは開かない。押せない理由は、起動の画面の準備の状態のラベルが示す。
+    """
+    return ready and not folder_busy
 
 
 def folder_label(path: Path | None, origin: str) -> Msg:
@@ -217,6 +226,13 @@ def unexpected_error_text(kind: type, value: BaseException) -> Msg:
 # ---- サンプルの様式を入れる（起動の画面）
 
 
+def done_with_warnings(done: object, warnings: list[object]) -> Join:
+    """様式の保存・削除・サンプルの様式を入れることはできたが、その後の処理でできなかったことがあるときの文。done は、
+    できたことの文"""
+    bullets = (texts.Punctuation.BULLET(item=w) for w in warnings)
+    return Join("\n", (Forms.DONE_BUT(done=done), *bullets))
+
+
 def samples_question(folder: Path, items: list[str]) -> tuple[Msg, Join]:
     """サンプルの様式を入れるかの確認の本文と説明（入れる様式の名前と年分を、1行に1つずつ並べる）"""
     return Forms.SAMPLES_QUESTION(folder=folder), texts.bullets(items)
@@ -224,7 +240,7 @@ def samples_question(folder: Path, items: list[str]) -> tuple[Msg, Join]:
 
 def samples_added_text(folder: Path, warnings: list[object]) -> Join:
     """サンプルの様式を入れたが、その後の処理でできなかったこと（warnings）があったときの文"""
-    return wording.done_with_warnings(Forms.SAMPLES_ADDED(folder=folder), warnings)
+    return done_with_warnings(Forms.SAMPLES_ADDED(folder=folder), warnings)
 
 
 # ---- 起動の画面で様式のフォルダを替えたとき
@@ -264,9 +280,15 @@ def summary_text(loaded: Loaded | None, loading: bool, rows: int) -> Join | None
 
 
 def ready_status(
-    preload_error: Msg | Join | None, ready: bool, preparing: Msg | None = None
+    preload_error: Msg | Join | None,
+    ready: bool,
+    preparing: Msg | None = None,
+    blocked: bool = False,
 ) -> tuple[Msg | Join, str]:
-    """起動の準備の状態のラベル（preparing は、止められた部品を読み込み直しているときの文）"""
+    """起動の準備の状態のラベル（preparing は、止められた部品を読み込み直しているときの文）。blocked は、部品を止められて
+    起動の準備ができなかったとき（中立の色で、「✕」を付けない。理由は起動の画面の中央の枠に出す）"""
+    if preload_error is not None and blocked:
+        return Common.PRELOAD_FAILED, NEUTRAL
     if preload_error is not None:
         return Join("", ("✕ ", Common.PRELOAD_FAILED)), ERROR
     if ready:
@@ -331,7 +353,7 @@ def analysis_failed_texts(error: BaseException) -> tuple[Msg, Msg]:
 
 
 def saved_with_tip(spec: FormSpec | None) -> Msg | None:
-    """版の列の説明（その版を保存したツールのバージョン）。記録がなければ None"""
+    """版の列の説明（その版を保存したアプリのバージョン）。記録がなければ None"""
     if spec is None or not spec.saved_with:
         return None
     return Forms.SAVED_WITH(version=spec.saved_with)
@@ -361,7 +383,7 @@ def delete_failed_text(error: BaseException) -> Msg:
 
 def deleted_text(warnings: list[object]) -> Join:
     """様式を削除したが、その後の処理でできなかったこと（warnings）があったときの文"""
-    return wording.done_with_warnings(Forms.DELETED, warnings)
+    return done_with_warnings(Forms.DELETED, warnings)
 
 
 def template_failed_text(error: BaseException) -> Msg | Join:
@@ -495,7 +517,7 @@ def save_failed_text(error: BaseException) -> Msg:
 
 def save_done_text(warnings: list[object]) -> Join:
     """様式を保存したが、その後の処理でできなかったこと（warnings）があったときの文"""
-    return wording.done_with_warnings(Forms.SAVED, warnings)
+    return done_with_warnings(Forms.SAVED, warnings)
 
 
 # ---------------------------------------------------------------- 範囲を描く画面の保存の前の確認

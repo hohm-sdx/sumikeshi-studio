@@ -65,7 +65,7 @@ def render(text: object) -> str:
 
 def _value_text(value: object) -> object:
     """文に差し込む値。文の型は文にする。例外は、文を持つ例外ならその文、ほかの例外は汎用の文にする
-    （texts.error_reason。例外の文（str()）は、ツールの利用者に出さない。文を持つ例外の str() は、記録のための repr）"""
+    （texts.error_reason。例外の文（str()）は、アプリの利用者に出さない。文を持つ例外の str() は、記録のための repr）"""
     if isinstance(value, BaseException):
         return render(error_reason(value))
     if isinstance(value, (Msg, Join)):

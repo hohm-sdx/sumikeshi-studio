@@ -1,0 +1,185 @@
+﻿Sumikeshi Studio (墨消しスタジオ) user guide
+
+An app that creates PDFs in which the fields defined in forms are redacted, from scanned documents (PDF and image files).
+This guide describes how to use the app, whichever way it is installed. Setup, updating, uninstalling, and the
+locations of files are described for each way of installing it (README-en.txt for the ZIP distribution package).
+A Japanese version of this document is in USAGE-ja.txt.
+
+== Starting the app
+Choose "Sumikeshi Studio" on the Start menu.
+To open files, drag them onto the shortcut or the start screen.
+If the app is already running, it does not start again; the window that is shown comes to the front.
+
+== Display language
+The app is shown in Japanese on Japanese Windows and in English on other Windows.
+Select "日本語" or "English" in "言語 / Language" at the right end of the top row of the start screen. The start screen
+switches to that language at once, and the app uses it the next time it starts. You cannot change the language while
+the redaction screen or the forms screen is open.
+Form names (such as 扶養控除等申告書) are shown in Japanese even on the English screens.
+
+== The start screen and the forms folder
+When you start the app, the start screen appears first. Click "Open files" and select PDF or image files to open them
+on the redaction screen (you can also open a whole folder with "Open folder", or drag PDF and image files or folders
+onto the start screen). "Edit forms" opens the forms screen. Closing either screen returns you to the start screen.
+Closing the start screen ends the app.
+The start screen shows the list of forms and, for each form, whether it is used for redaction on this PC (the
+"Use" check box). Documents of forms that are unchecked are not redacted automatically on this PC; they are
+treated as "Unknown form" and marked "⚠ Review" (a confirmation window appears when you uncheck a form). The more forms
+you use, the longer the analysis takes.
+Forms that users register or edit are saved in the forms folder. Select the forms folder with "Change" next to
+"Folder:" on the start screen.
+If you do not select one, the default location is used. The default location is shown in the forms folder row of
+the start screen (the location is described for each way of installing the app).
+If you select a shared folder, everyone uses the same forms.
+If the forms folder cannot be read (for example, when you are not connected to the shared folder), the redaction screen
+cannot be opened.
+When you change the forms folder, if the new folder has no forms and the previous folder has forms, the app asks
+whether to copy the forms in the previous folder (only the forms are copied; the history folder and changes.csv are
+not copied).
+If the forms folder has no forms, the start screen tells you so. If you open files as they are, every page becomes
+"Unknown form". You can add the sample forms with "Add sample forms" on the start screen.
+In "Register new form" on the forms screen, select a PDF or image file of a document without entries, or copy an image
+of the document and paste it (Ctrl+V), then draw the redaction areas and save.
+When saving, the app fills the redaction areas in the sample image with the paper color and keeps the frame lines
+around the fields. Everything outside the redaction areas remains in the sample image as is. If you try to register
+from a sheet with entries, a distorted image such as a photo, or a low-resolution image, the app shows a warning and
+asks whether to continue. Scan a sheet without entries with a scanner and register it. A form with little text and
+few lines has few cues for alignment, and its pages may become "Unknown form" depending on the condition of the scan;
+when you save such a form, the app also shows a warning and asks whether to continue. A form without enough cues
+(such as a form with lines only) cannot be saved. For forms registered from a photo or a sheet with entries, use
+"Replace sample image" with a scan of a sheet without entries to replace the sample image. In the sample images of
+forms saved with an earlier version, the frame lines along the areas were filled too, so when you draw or resize an
+area while editing, its frame lines may not be found. To restore the frame lines, use "Replace sample image" with a
+sheet without entries.
+Forms whose sample images are similar (for example, the 2026 and 2027 versions of the same document) are told apart by
+their titles. In "Identifying by title" on the area editor, enter one line with the year and the document name
+separated by a space (example: 令和8年分　扶養控除等).
+Pages that are not similar to the sample image of any form (such as deduction certificates) become "Unknown form" and
+are marked "⚠ Review".
+Redacted PDFs are exported with "_redacted" added to the end of the original name (example: form_redacted.pdf).
+
+== When a form is revised every year
+When the form of a document is revised every year, prepare a sheet of the new form (a PDF or image without entries)
+and do the following.
+1. Open the new sheet on the redaction screen, and check that the orange frames (the fields defined in the form) are on
+   the fields of the sheet and that the page is not marked "⚠ Review". If so, the positions of the fields have not
+   changed, and you do not need to do anything.
+2. If you no longer handle sheets of the previous form, open the forms screen with "Edit forms" on the start screen,
+   select the form, click "Replace sample image", and select the new sheet. The current areas are moved onto the new
+   sheet; check their positions and save.
+3. If you handle sheets of both the previous and the new form, register the new sheet with "Register new form". In
+   "Identifying by title" on the area editor, enter words that tell the two forms apart (such as the year, for
+   example: 令和9年分　扶養控除等), and enter the words of the previous year for the previous form as well. Without
+   them, pages similar to both forms are marked "⚠ Review".
+If the forms folder is a shared folder, updating the form on one PC makes all PCs use the new form.
+
+== Variations of a form
+Sheets whose fields are in the same order as the sample image of a form but whose row heights, column widths, or
+typeface differ (variations of a form) cannot be identified by aligning them with the sample image. For such pages,
+the app finds the fields from the order of the ruled lines of the sample image, places the areas, and marks the page
+"⚠ Review" with a message that the sheet is a variation of the form. Check that the areas match the fields, and
+correct the areas if they are off.
+The condition for identifying a variation (the minimum line match) can be changed for each form. On the forms screen,
+select the form, click "Edit", move the slider under "Variations of this form" in the right column of the area
+editor, and save. Raise it if other documents are identified as that form, and lower it if sheets of that form become
+"Unknown form". If other documents are still identified after you raise it, uncheck "Use the order of ruled lines to
+identify this form".
+The "Line match below limit" column of the work log shows how far a page that became "Unknown form" was below the
+minimum (for example, "4: 0.41/0.55 < 0.70 (nta-fuyou-r9 r1)" means that the line match of page 4 was 0.41 and 0.55,
+below the minimum 0.70 of the form nta-fuyou-r9; when both values are at or above the minimum, the page is identified
+as a variation of that form).
+Only forms that have the ruled lines of their sample image are used to find such sheets. The ruled lines are read from
+the sheet without entries and saved in the form when a form is registered with "Register new form" and when a form is
+saved after "Replace sample image". The sample forms added at the first start or by "Add sample forms" have the
+ruled lines from the start. To use
+a form without the ruled lines (a form added or registered with an earlier version), select the form on the forms
+screen, click "Replace sample image", select a sheet without entries (a PDF, or a scanned image of a sheet without
+entries), and save. For the three sample forms, you can use page 1 of the National Tax Agency PDFs
+listed in "Source of the forms". The current areas are moved onto the new sheet; check their positions before saving.
+If the forms folder is a shared folder, doing this on one PC makes the form available on all PCs.
+
+== Exporting from the command line (without the screen)
+With sumikeshi-cli in the Command Prompt or another console, you can analyze files and export redacted PDFs without
+the screen. Where the entry file is and how to call it are described for each way of installing the app ("Command-line
+entry" in README-en.txt for the ZIP distribution package).
+Example: sumikeshi-cli C:\scan --out C:\out
+- Specify one or more PDF or image files, or folders (the PDF and image files directly in them), as input.
+- Specify an existing output folder with --out. If a file with the same name already exists in the output folder, that
+  file is not exported (to overwrite it, add --overwrite).
+- The forms used are the forms checked in "Use" in the forms folder selected on the start screen (you can
+  change the folder with --forms). If the forms folder cannot be read, if any form in use cannot be read, or if there
+  are no forms in use, no files are processed.
+- Because nobody checks the pages on the screen, files with pages to check (⚠ Review, ⚠ Orientation, Unknown form,
+  No redaction, ✕ Failed) are also exported, and those pages are shown in the console and written to the work log.
+  Check those pages after the export. Pages that could not be analyzed (✕ Failed) are exported without redaction.
+  However, if the analysis process ends unexpectedly while analyzing a page, the file that contains the page is
+  not exported.
+- The exit code (%ERRORLEVEL%) is 0 if all files were exported, 1 if some files were not exported, 2 if processing
+  could not start, and 3 if you stopped it partway with Ctrl+C.
+- For the list of options, run sumikeshi-cli --help.
+
+== Using the app with several users
+The forms, the work log, and the settings are kept for each user, whichever way the app is installed. To use the
+same forms with several users, prepare a folder that everyone can read and write (for example, C:\tools\forms or a
+shared folder), and have each user select it with "Change" next to "Folder" on the start screen.
+
+== When Windows blocks the app
+Windows Smart App Control (or your organization's application control) may block the loading of components
+of the app (unsigned .pyd and .dll files). For this reason, the app checks that it can load its components when it
+starts, and loads blocked components again. When this happens, Windows may show a notification that part of this
+app has been blocked. If the app loads the components again and continues, you can keep using it. During the check,
+you can only change the language on the start screen.
+If the check takes a while, the start screen shows "Windows is checking the components of Sumikeshi Studio…" with the
+maximum waiting time and the elapsed time in the middle. The maximum is 5 minutes until the check passes once after
+an installation or an update, and 1 minute after that (for an installation for all users, this is counted for each
+user). If the components are loaded, the app continues.
+If they are still blocked at the maximum, "Preparation failed" is shown. Click "Close Sumikeshi Studio", and then
+start the app again: after a few minutes if the maximum was 5 minutes, or after a moment if it was 1 minute. When
+the app is started from the command line, the same messages are shown.
+
+== Work log
+A record for each exported file is written to the work log (worklog.csv; the column names are in English). The
+location of the work log is shown on the export result screen and at the end of the command-line output (it is also
+described for each way of installing the app).
+
+== When the window suddenly disappears
+If the window of the app suddenly disappears, the crash log (crash.log, and crash_previous.log in the same folder)
+keeps a record (the location is described for each way of installing the app). It may help investigate the cause.
+Each time the app starts, it writes the date and time, the version, where the processing was, and error messages (in
+English). Images before redaction are not included, but the locations (paths) of the files you opened may be included
+(the same as the work log).
+If the window suddenly disappeared last time, the app also tells you the location of this file the next time it starts.
+
+== Communication between Windows and Microsoft
+Sumikeshi Studio does not send data outside the PC. However, the following two Windows features may communicate with
+Microsoft about the components of Sumikeshi Studio.
+
+(Smart App Control)
+On a PC where Smart App Control is on, when Windows loads an unsigned component (.pyd or .dll), it sends information
+about the component (such as its hash, signature, and file location) to Microsoft to decide whether to allow it to
+load. Sumikeshi Studio loads its components to check them at startup. Information such as the PDFs and images to be
+redacted and the text read from them is not sent.
+
+(Events recorded in Windows diagnostic data)
+The component used to read text (onnxruntime) records usage events on Windows. Sumikeshi Studio stops this recording
+right after loading the component and each time it reads text. Before it is stopped, however, the following three pieces
+of information are recorded:
+- The version of the component
+- The CPU name, the number of logical processors, and the total memory
+- Whether a debugger is attached, the name of the processing component, and whether its setup succeeded
+These events do not contain PDFs or images, the text read from them, file names, folder locations, or the Windows user
+name (checked by recording the events on a test PC with Sumikeshi Studio 0.4.0rc2, which uses onnxruntime 1.31.0).
+These events may be sent to Microsoft as Windows diagnostic data. Whether they are sent depends on "Settings" >
+"Privacy & security" > "Diagnostics & feedback" in Windows and on Microsoft's settings. Sumikeshi Studio itself does not
+send them.
+
+== Source of the forms
+The sample images of the three sample forms included in Sumikeshi Studio (扶養控除等申告書, 保険料控除申告書, and
+基・配・特・所の申告書) were created by Hideki Ohmura by processing the following forms on the National Tax Agency
+website. They were not created by the National Tax Agency. These sample images are not covered by the AGPL-3.0; they
+can be used under the terms of use of the National Tax Agency website (Public Data License (Version 1.0);
+https://www.nta.go.jp/chuijiko/copy.htm).
+Source: National Tax Agency website
+https://www.nta.go.jp/taxes/tetsuzuki/shinsei/annai/gensen/pdf/2027bun_01.pdf
+https://www.nta.go.jp/taxes/tetsuzuki/shinsei/annai/gensen/pdf/2026bun_04.pdf
+https://www.nta.go.jp/taxes/tetsuzuki/shinsei/annai/gensen/pdf/2026bun_06.pdf

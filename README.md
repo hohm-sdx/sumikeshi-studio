@@ -4,7 +4,7 @@
 
 [English](README.en.md) | 日本語
 
-事前に登録しておいた様式の設定により、その様式で記入された用紙の欄を自動で墨消し（黒塗り）するツールです。スキャンした PDF あるいは用紙を撮影した写真から、様式で決めた墨消しの対象の欄を自動で検出し、その欄を墨消しした PDF を出力します。これらの機能は PC 内で処理され、インターネット接続を必要としません。
+事前に登録しておいた様式の設定により、その様式で記入された用紙の欄を自動で墨消し（黒塗り）するアプリです。スキャンした PDF あるいは用紙を撮影した写真から、様式で決めた墨消しの対象の欄を自動で検出し、その欄を墨消しした PDF を出力します。これらの機能は PC 内で処理され、インターネット接続を必要としません。
 
 ## 特徴
 
@@ -14,7 +14,7 @@
 - **複数の様式を一度に処理**：種類の違う帳票が混ざった PDF や、複数のファイル・フォルダをまとめて開き、ページごとに様式を見分けて墨消しします。
 - **墨消しする範囲を修正できる**：自動で決めた墨消しする範囲は、画面で修正できます。枠を動かしたり、大きさを変えたり、範囲を足したり、欄ごとに墨消しする・しないを切り替えたりできます。自動で判断しきれないページには「⚠ 要確認」が付きます。
 - **PDF に文字のデータを残さない**：出力は画像だけの PDF です。元の PDF ファイルの文字のデータは残しません。
-- **墨消しスタジオ自身は外部に通信しない**：墨消しスタジオは、PC の外にデータを送信しません。ただし、Windows の機能（スマート アプリ コントロールと診断データ）が、墨消しスタジオの部品について Microsoft と通信することがあります。内容は、配布用パッケージの README（[windows/README-ja.txt](windows/README-ja.txt)）の「Windows が Microsoft と通信すること」に書いています。
+- **墨消しスタジオ自身は外部に通信しない**：墨消しスタジオは、PC の外にデータを送信しません。ただし、Windows の機能（スマート アプリ コントロールと診断データ）が、墨消しスタジオの部品について Microsoft と通信することがあります。内容は、配布用パッケージの使い方の説明（[packaging/USAGE-ja.txt](packaging/USAGE-ja.txt)）の「Windows が Microsoft と通信すること」に書いています。扱うデータの方針は、[プライバシーポリシー](PRIVACY.md)にあります。
 
 ## 動作環境
 
@@ -29,17 +29,17 @@
 
 ### 配布用パッケージからインストールする
 
-配布用パッケージは、Python・ライブラリ・ツール本体を入れた ZIP です（作り方は「[開発](#開発)」）。最新の配布用パッケージは、[Releases のページ](https://github.com/hohm-sdx/sumikeshi-studio/releases)にあります。
+配布用パッケージは、Python・ライブラリ・アプリ本体を入れた ZIP です（作り方は「[開発](#開発)」）。最新の配布用パッケージは、[Releases のページ](https://github.com/hohm-sdx/sumikeshi-studio/releases)にあります。各バージョンの変更点（リリースノート）は、Releases のページと、このリポジトリの `release-notes/`（0.4.2 から）にあります。
 
 > [!IMPORTANT]
 > インターネット（Releases のページなど）からダウンロードした ZIP は、展開する前に、ZIP を右クリック →「プロパティ」→「全般」のタブの「許可する」にチェック →「OK」とします。付けずに展開すると、スマート アプリ コントロールが `install.bat` を止めることがあります。「許可する」の欄がないときは、この手順は要りません。止められたときは、展開したフォルダを削除し、ZIP に「許可する」を付けてから展開し直します。
 
 1. ZIP をすべて展開します（展開する場所はどこでもかまいません。ただし、すべてのユーザー向けのインストールは、ネットワーク上のフォルダからはできません）。
-2. 展開した `sumikeshi-studio` フォルダの `install.bat` をダブルクリックし、インストールの種類を選びます（何も入力せずに Enter を押すと 1）。`install.bat` は、ツールの本体（`app\app.zip`）を確かめてからインストール先に展開します。1（自分だけ）は、管理者権限なしで `%LOCALAPPDATA%\Programs\SumikeshiStudio` に、2（この PC のすべてのユーザー）は、管理者権限で `C:\Program Files\SumikeshiStudio` にインストールします。展開したフォルダは、インストールの後に削除してかまいません。どちらも、Windows の「インストールされているアプリ」に登録し、スタートメニューとデスクトップにショートカットを作ります。名前は、日本語の Windows では「墨消しスタジオ」、それ以外の Windows では「Sumikeshi Studio」です。インストールの画面の文は、ツールで選んだ言語（選んでいなければ Windows の表示の言語）で出ます。
-3. 様式のフォルダがない、あるいは様式が1つも登録されていないときは、サンプルとして国税庁の様式（3種類の申告書）を入れるかどうかを尋ねられます（自分だけのインストールではインストールのときに、すべてのユーザー向けのインストールでは各ユーザーの最初の起動のときに尋ねられます）。ここで登録した様式は、後で削除できます（起動の画面の「様式を編集」で削除します）。
-4. スタートメニューかデスクトップのショートカットから起動します。
+2. 展開した `sumikeshi-studio` フォルダの `install.bat` をダブルクリックし、インストールの種類を選びます（何も入力せずに Enter を押すと 1）。`install.bat` は、アプリの本体（`app\app.zip`）を確かめてからインストール先に展開します。1（自分だけ）は、管理者権限なしで `%LOCALAPPDATA%\Programs\SumikeshiStudio` に、2（この PC のすべてのユーザー）は、管理者権限で `C:\Program Files\SumikeshiStudio` にインストールします。展開したフォルダは、インストールの後に削除してかまいません。どちらも、Windows の「インストールされているアプリ」に登録し、スタートメニューとデスクトップにショートカットを作ります。名前は、日本語の Windows では「墨消しスタジオ」、それ以外の Windows では「Sumikeshi Studio」です。インストールの画面の文は、アプリで選んだ言語（選んでいなければ Windows の表示の言語）で出ます。
+3. スタートメニューかデスクトップのショートカットから起動します。
+4. 各ユーザーの最初の起動で、様式のフォルダがない、あるいは様式が1つも登録されていないときは、サンプルとして国税庁の様式（3種類の申告書）を入れるかどうかを尋ねられます。ここで登録した様式は、後で削除できます（起動の画面の「様式を編集」で削除します）。
 
-新しいバージョンへの更新は、新しい ZIP を展開して `install.bat` を実行します。インストールの種類は尋ねられず、前と同じ種類（自分だけ／この PC のすべてのユーザー）で更新されます。種類を変えたいときは、先にアンインストールしてからインストールします。アンインストールは、「インストールされているアプリ」か、インストールしたフォルダの `uninstall.bat` から行います。アンインストールで消すもの、複数のユーザーで使うときの様式のフォルダなど、ユーザー向けの説明は ZIP の中の README（日本語版 [windows/README-ja.txt](windows/README-ja.txt)、英語版 [windows/README-en.txt](windows/README-en.txt)）にあります。バージョンごとの変更は、Releases のページのリリースノートにあります。配布用パッケージとインストールしたフォルダの .bat（`install.bat`・`uninstall.bat`・`start.bat`・`sumikeshi-cli.bat`）には、ファイルをドラッグしないでください（名前に「&」を含むファイルをドラッグすると、その後ろが別のコマンドとして動くおそれがあります）。
+新しいバージョンへの更新は、新しい ZIP を展開して `install.bat` を実行します。インストールの種類は尋ねられず、前と同じ種類（自分だけ／この PC のすべてのユーザー）で更新されます。種類を変えたいときは、先にアンインストールしてからインストールします。アンインストールは、「インストールされているアプリ」か、インストールしたフォルダの `uninstall.bat` から行います。ユーザー向けの説明は、ZIP の中の2つのファイルにあります。画面の使い方と、複数のユーザーで使うときの様式のフォルダなどは、使い方の説明（日本語版 [packaging/USAGE-ja.txt](packaging/USAGE-ja.txt)、英語版 [packaging/USAGE-en.txt](packaging/USAGE-en.txt)）にあります。アンインストールで消すものなど、配布用パッケージのことは、README（日本語版 [packaging/zip/README-ja.txt](packaging/zip/README-ja.txt)、英語版 [packaging/zip/README-en.txt](packaging/zip/README-en.txt)）にあります。バージョンごとの変更は、Releases のページのリリースノートにあります。配布用パッケージとインストールしたフォルダの .bat（`install.bat`・`uninstall.bat`・`start.bat`・`sumikeshi-cli.bat`）には、ファイルをドラッグしないでください（名前に「&」を含むファイルをドラッグすると、その後ろが別のコマンドとして動くおそれがあります）。
 
 ## 使い方
 
@@ -60,7 +60,7 @@
 
 ```bash
 uv sync --locked                                       # 開発の環境を作る（.venv に Python 3.14 とライブラリが入る）
-uv run python -m sumikeshi_studio                      # ツールを起動する
+uv run python -m sumikeshi_studio                      # アプリを起動する
 uv run pytest -n 4 -m "regression or not regression"   # すべてのテストを流す
 uv run ruff format src tests tools && uv run ruff check src tests tools  # コードを整形して確かめる
 uv run python tools/make_dist.py                       # 配布用パッケージ（dist/ の ZIP）を作る
@@ -74,22 +74,25 @@ uv run python tools/make_dist.py                       # 配布用パッケー�
 
 | パス | 内容 |
 |---|---|
-| `src/sumikeshi_studio/` | ツール本体 |
-| `src/sumikeshi_studio/bundled_forms/` | 配布用パッケージに入れる3つのサンプルの様式（国税庁の公開様式から作った見本の画像と、様式の情報の `.json`）。様式のフォルダに様式がなければ、インストールのとき（すべてのユーザー向けのインストールでは、各ユーザーの最初の起動のとき）に入れるかどうかを尋ねられます |
-| `src/sumikeshi_studio/icons/` | ツールのアイコンの元の絵（SVG）と、そこから作ったアイコンのファイル（ショートカットとアプリの一覧が指す `.ico`）と画面に付ける PNG |
+| `src/sumikeshi_studio/` | アプリ本体 |
+| `src/sumikeshi_studio/bundled_forms/` | 配布用パッケージに入れる3つのサンプルの様式（国税庁の公開様式から作った見本の画像と、様式の情報の `.json`）。様式のフォルダに様式がなければ、各ユーザーの最初の起動のときに入れるかどうかを尋ねられます |
+| `src/sumikeshi_studio/icons/` | アプリのアイコンの元の絵（SVG）と、そこから作ったアイコンのファイル（ショートカットとアプリの一覧が指す `.ico`）と画面に付ける PNG |
 | `tools/make_templates.py` | サンプルの様式を作るスクリプト |
-| `tools/make_icons.py` | ツールのアイコンのファイルと PNG を、元の絵の SVG から作るスクリプト（アイコンのファイルの形、大きさごとの絵、画面とショートカットでの使い方は `tests/test_icons.py` が確かめる） |
+| `tools/make_icons.py` | アプリのアイコンのファイルと PNG を、元の絵の SVG から作るスクリプト（アイコンのファイルの形、大きさごとの絵、画面とショートカットでの使い方は `tests/test_icons.py` が確かめる） |
 | `tools/make_dist.py` | 配布用パッケージを作るスクリプト |
 | `tools/fetch_sources.py` | 配布用パッケージに入る LGPL の部品（Qt・GEOS）のソースのアーカイブをダウンロードし、SHA-256 を照合するスクリプト（Releases のページに添えるもの） |
 | `tools/make_qt_licenses.py` | 配布用パッケージに残す Qt の DLL に入っている第三者の部品の許諾文（`licenses/qt/`）と、対応表の行を、Qt のソース（qtbase）から作るスクリプト |
 | `tools/make_test_pdfs.py` | テストの検査用の PDF（`tests/data/試験_*.pdf` のうち6つ）を作るスクリプト |
-| `tools/make_test_images.py` | テストの検査用の、ツールが開かない形式の画像（`tests/data/試験_中身が*` の4つ）を作るスクリプト |
+| `tools/make_test_images.py` | テストの検査用の、アプリが開かない形式の画像（`tests/data/試験_中身が*` の4つ）を作るスクリプト |
 | `tests/` | 自動テスト |
 | `tests/data/` | テストデータ（公開様式を描いた画像、架空の番号などを書いた画像、検査用の PDF と画像。番号・氏名・会社名はすべて架空。`tests/data/README.md`） |
-| `windows/` | 配布用パッケージに入れるインストール用のファイルと説明書 |
+| `packaging/zip/` | 配布用パッケージに入れるインストール用のファイルと説明書 |
+| `packaging/USAGE-ja.txt`、`packaging/USAGE-en.txt` | 配布用パッケージに入れる、画面の使い方の説明 |
 | `dist/` | 配布用パッケージの出力先（git 管理外） |
-| `LICENSE` | このツールのライセンス（AGPL-3.0 の全文） |
+| `release-notes/` | 各バージョンのリリースノート（Releases のページの本文と同じもの。0.4.2 から） |
+| `LICENSE` | このアプリのライセンス（AGPL-3.0 の全文） |
 | `LICENSE-EXCEPTION.txt` | AGPL-3.0 の第7条にもとづく追加の許可 |
+| `PRIVACY.md`、`PRIVACY.en.md` | プライバシーポリシー（日本語版・英語版） |
 | `licenses/` | 配布用パッケージに入れる、依存先のライセンスの全文と対応表（「ライセンス」の節） |
 | `pyproject.toml`、`uv.lock`、`.python-version` | 依存するライブラリとバージョン |
 | `samples/` | 国税庁が公開している様式（記入なし）。直下の PDF の取得元は「国税庁の様式の出典」の節 |
@@ -125,9 +128,9 @@ uv run python tools/make_dist.py                       # 配布用パッケー�
 
 Copyright (C) 2026 Hideki Ohmura
 
-このツールは、GNU Affero General Public License 3.0 のみ（AGPL-3.0-only）のもとで配ります。全文は [LICENSE](LICENSE) にあります。AGPL-3.0 の第7条にもとづく追加の許可があり、このツールを Microsoft Visual C++ のランタイムや、Intel IPP ICV を含む OpenCV と組み合わせて配ることを認めています（[LICENSE-EXCEPTION.txt](LICENSE-EXCEPTION.txt)）。配布用パッケージでは、`licenses\sumikeshi-studio\` に同じ全文と追加の許可が入ります。
+このアプリは、GNU Affero General Public License 3.0 のみ（AGPL-3.0-only）のもとで配ります。全文は [LICENSE](LICENSE) にあります。AGPL-3.0 の第7条にもとづく追加の許可があり、このアプリを Microsoft Visual C++ のランタイムや、Intel IPP ICV を含む OpenCV と組み合わせて配ることを認めています（[LICENSE-EXCEPTION.txt](LICENSE-EXCEPTION.txt)）。配布用パッケージでは、`licenses\sumikeshi-studio\` に同じ全文と追加の許可が入ります。
 
-このツールは無保証です。法律が許す範囲で、作者はこのツールについて何の保証もせず、このツールを使ったことで生じた損害について責任を負いません（AGPL-3.0 の第15条・第16条）。
+このアプリは無保証です。法律が許す範囲で、作者はこのアプリについて何の保証もせず、このアプリを使ったことで生じた損害について責任を負いません（AGPL-3.0 の第15条・第16条）。
 
 配布用パッケージに入る依存先のライセンスの全文と、依存先ごとのバージョン・ライセンス・全文の場所の一覧は、配布用パッケージの `licenses\` にあります（一覧は `licenses\index.txt`）。配布用パッケージを作るときに、`tools/make_dist.py` が、依存先の配布物にあるライセンスのファイルと、リポジトリの `licenses/` の全文をコピーして作ります。リポジトリの `licenses/` には、依存先が自分では持っていない全文（GPL-3.0・LGPL-3.0・Apache-2.0 と、配布用パッケージに入れる Qt の部品の許諾文）と、全文ごとの対象を書いた対応表（`licenses/targets.tsv`）を置いています。Qt の部品の許諾文と対応表のその行は、`tools/make_qt_licenses.py` が Qt のソースの `qt_attribution.json` から作ります。
 

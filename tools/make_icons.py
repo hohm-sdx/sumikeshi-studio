@@ -1,12 +1,12 @@
 # Copyright (C) 2026 Hideki Ohmura
 # SPDX-License-Identifier: AGPL-3.0-only
-"""ツールのアイコンの元の絵（SVG）から、Windows 用のアイコンのファイル（.ico）と、ツールの画面に付ける画像（PNG）を作る
+"""アプリのアイコンの元の絵（SVG）から、Windows 用のアイコンのファイル（.ico）と、アプリの画面に付ける画像（PNG）を作る
 
 元の絵は src/sumikeshi_studio/icons/ の2つ：sumikeshi-studio.svg（40画素以上）と sumikeshi-studio-small.svg（32画素以下。
 表の線が太く、印に内枠がない。小さいと細い線と内枠がつぶれるため）。作るもの（同じフォルダ）：
 - sumikeshi-studio.ico：SIZES の大きさの絵を入れたアイコンのファイル（デスクトップとスタートメニューの
   ショートカット、アプリの一覧が指す）。256画素は PNG の形、それより小さい大きさは BMP（DIB。32ビットの色と透明）の形
-- icon-<大きさ>.png：ツールの画面の題名バーとタスク バーに付ける画像（appicon.py が読む）。配布用パッケージの Qt は、
+- icon-<大きさ>.png：アプリの画面の題名バーとタスク バーに付ける画像（appicon.py が読む）。配布用パッケージの Qt は、
   SVG とアイコンのファイルの形式を読む部品（imageformats）を除いているので、Qt の本体で読める PNG にする
 
 作ったファイルもリポジトリに置く（配布用パッケージを作るときに SVG を描かなくてよいように）。SVG を直したら、この
@@ -135,7 +135,8 @@ def ico_entries(data: bytes) -> list[tuple[int, bytes]]:
 
 def ico_image(size: int, image) -> bytes:
     """アイコンのファイルに入れる1つの大きさの中身：PNG_MIN 画素以上は PNG、それより小さい大きさは DIB（小さい大きさは
-    DIB の形がふつうで、すべての大きさを PNG の形にしたファイルでは、Windows のショートカットに既定の絵が出たため）"""
+    DIB の形がふつうで、すべての大きさを PNG の形にしたファイルでは、Windows のショートカットに既定の絵が出ることが
+    あるため）"""
     return png_data(image) if size >= PNG_MIN else dib_data(image)
 
 

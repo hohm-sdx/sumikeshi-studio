@@ -171,7 +171,7 @@ def test_confirm_box_can_default_to_yes(qapp):
 
 
 def test_ask_has_own_yes_no_buttons(qapp, monkeypatch):
-    """「はい」「いいえ」の確認（widgets.ask）は、ツールが付けたボタン（日本語の画面では「はい」「いいえ」、英語の画面
+    """「はい」「いいえ」の確認（widgets.ask）は、アプリが付けたボタン（日本語の画面では「はい」「いいえ」、英語の画面
     では「Yes」「No」）で尋ねる。既定のボタン（Enter）と Esc は「いいえ」で、「はい」のときだけ True。ボタンには
     言語によらない名前（accept・reject）がある"""
     box, yes = widgets.ask_box(None, "墨消しスタジオ", "問い")

@@ -149,8 +149,8 @@ def faint_scan(img: np.ndarray) -> np.ndarray:
 
 def test_lines_of_faint_scan_are_read():
     """薄いスキャンに見立てた保険料控除申告書で、元の画像で読める罫線のうち、長さの半分以上を読みこぼす線の数が、
-    横は12本以下、縦は45本以下（切れ端をつながない読み取りでは、横32本・縦64本を読みこぼした。元の画像の線は
-    横67本・縦87本）"""
+    横は12本以下、縦は45本以下（上限は、線の切れ端をつないで読めているかを見分ける値。
+    元の画像の線は横67本・縦87本）"""
     img = page_image("2026bun_04")
     ref_h, ref_v = rulings.read(img)
     assert (len(ref_h), len(ref_v)) == (67, 87)
@@ -414,7 +414,7 @@ def test_double_line_stays_two_lines_when_joined_along_one_wide_line():
 def test_noisy_page_does_not_gain_lines_from_low_threshold():
     """雑音の大きいページ（雑音の見込みが QUIET を超える）では、画素ごとの低いしきい値の線を使わないので、雑音から
     読まれる線が増えない。保険料控除申告書に標準偏差2.5の雑音を足したページで、横72本・縦88本以下（元の画像は
-    横67本・縦87本。低いしきい値を使い続けると、横78本・縦92本になった）"""
+    横67本・縦87本。上限は、雑音から読まれる線が増えたことを見分ける値）"""
     img = page_image("2026bun_04")
     noisy = np.clip(
         img.astype(np.float32) + np.random.default_rng(0).normal(0, 2.5, img.shape),

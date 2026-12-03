@@ -42,6 +42,26 @@ def test_readmes_link_to_each_other_at_top():
     assert en[3:5] == ["", "English | [日本語](README.md)"]
 
 
+def test_privacy_policies():
+    """プライバシーポリシーの日本語版（PRIVACY.md）と英語版（PRIVACY.en.md）は、題名の次に言語を切り替える行を置き、
+    見出しの数と階層が同じ。README の日本語版と英語版から、同じ言語のほうを示す"""
+    ja = (ROOT / "PRIVACY.md").read_text("utf-8")
+    en = (ROOT / "PRIVACY.en.md").read_text("utf-8")
+    assert ja.splitlines()[:3] == [
+        "# プライバシーポリシー",
+        "",
+        "[English](PRIVACY.en.md) | 日本語",
+    ]
+    assert en.splitlines()[:3] == [
+        "# Privacy policy",
+        "",
+        "English | [日本語](PRIVACY.md)",
+    ]
+    assert headings(ja) and headings(ja) == headings(en)
+    assert "(PRIVACY.md)" in (ROOT / "README.md").read_text("utf-8")
+    assert "(PRIVACY.en.md)" in (ROOT / "README.en.md").read_text("utf-8")
+
+
 def test_readmes_show_demo_at_top():
     """日本語版と英語版の題名の直後に、デモの動画（assets/demo.webp。アニメーションの WebP）を、何をするところかを書いた
     代わりの文と一緒に表示する"""

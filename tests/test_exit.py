@@ -176,7 +176,7 @@ def test_limit_memory_uses_limit_from_physical_memory(monkeypatch):
 
 def test_closing_launcher_while_preparing(new_launcher, monkeypatch):
     """起動の準備の途中で起動の画面を閉じたとき、ジョブに入っていれば後始末を飛ばして終え、入っていなければ
-    今までどおり解析のプロセスを終えてから終える"""
+    解析のプロセスを終えてから終える"""
     from sumikeshi_studio import winjob
 
     lw = new_launcher()
@@ -228,8 +228,8 @@ print("ここには来ない")
 
 
 def test_second_launch_forwards_files(gui_env, tmp_path, monkeypatch):
-    """後から起動したツールは、先のツールに開くファイルを伝えて終わる。先のツールがなければ、自分が起動する。
-    先のツールが返事をしなければ（終わる途中）、少し待ってから自分が起動する"""
+    """後から起動したアプリは、先のアプリに開くファイルを伝えて終わる。先のアプリがなければ、自分が起動する。
+    先のアプリが返事をしなければ（終わる途中）、少し待ってから自分が起動する"""
     from PySide6.QtNetwork import QLocalServer
 
     from sumikeshi_studio import instance
@@ -257,8 +257,8 @@ print(instance.forward(["C:/スキャン/a.pdf"], {name!r}))
     assert proc.stdout.read().strip() == "True"
     assert received == [["C:/スキャン/a.pdf"]]
     server.server.close()
-    assert not instance.forward([], name)  # 先のツールがない
-    silent = QLocalServer()  # つながるが、返事をしない（終わる途中のツールに見立てる）
+    assert not instance.forward([], name)  # 先のアプリがない
+    silent = QLocalServer()  # つながるが、返事をしない（終わる途中のアプリに見立てる）
     assert silent.listen(name)
     monkeypatch.setattr(instance, "RETRY_SECONDS", 1.0)
     start = time.time()
@@ -267,8 +267,23 @@ print(instance.forward(["C:/スキャン/a.pdf"], {name!r}))
     silent.close()
 
 
+def test_server_name_separates_packaged_app(monkeypatch):
+    """一度に1つだけ起動する名前は、Windows の利用者ごと。パッケージのアプリは、ZIP の版と違う名前にし、互いにファイルを
+    渡さない（ZIP の版のすべてのユーザー向けと自分だけは、互いに同じ名前）"""
+    from sumikeshi_studio import datadir, instance
+
+    monkeypatch.delenv(instance.ENV_NAME, raising=False)
+    names = {}
+    for kind in (None, datadir.ALL_USERS, datadir.PER_USER, datadir.PACKAGED):
+        monkeypatch.setattr(datadir, "install_kind", lambda k=kind: k)
+        names[kind] = instance.server_name()
+    assert names[None] == names[datadir.ALL_USERS] == names[datadir.PER_USER]
+    assert names[datadir.PACKAGED] != names[None]
+    assert names[datadir.PACKAGED].startswith(instance.NAME_PREFIX)
+
+
 def test_launcher_handles_message_from_second_launch(new_launcher, files):
-    """後から起動したツールからの通知で、今の画面を前に出し、ファイルを墨消しの画面で開く。様式の編集の画面
+    """後から起動したアプリからの通知で、今の画面を前に出し、ファイルを墨消しの画面で開く。様式の編集の画面
     なら、墨消しの画面で開くよう知らせる"""
     lw = new_launcher()
     lw.handle_message([])  # 前に出すだけ
@@ -292,7 +307,7 @@ def test_launcher_handles_message_from_second_launch(new_launcher, files):
 
 
 def test_message_waits_while_exporting(new_launcher, files):
-    """墨消しの画面が出力している途中に、後から起動したツールから届いたファイルは、出力が終わるまで開かない（起動の
+    """墨消しの画面が出力している途中に、後から起動したアプリから届いたファイルは、出力が終わるまで開かない（起動の
     画面は、墨消しの画面の出力の流れ（export_flow）が持つ exporting を読む）"""
     lw = new_launcher()
     lw.handle_message([str(files[0])])
@@ -312,7 +327,7 @@ def test_message_waits_while_exporting(new_launcher, files):
 
 
 def test_newer_format_forms_cannot_be_changed(window, tmp_path):
-    """新しいバージョンのツールで保存された様式は、墨消しに使えても、編集・置き換え・削除のどれも
+    """新しいバージョンのアプリで保存された様式は、墨消しに使えても、編集・置き換え・削除のどれも
     できず、理由を示す"""
     folder = use_forms_folder(tmp_path)
     newer = formstore.FORMAT + 1
@@ -332,7 +347,7 @@ def test_newer_format_forms_cannot_be_changed(window, tmp_path):
     buttons = (dlg.b_edit, dlg.b_replace, dlg.b_delete)
     assert not any(b.isEnabled() for b in buttons)
     assert dlg.status.text() == shown(texts.Forms.NEWER_FORM)
-    select(dlg, "u-0003")  # 読めない、新しいバージョンのツールで保存した様式も消さない
+    select(dlg, "u-0003")  # 読めない、新しいバージョンのアプリで保存した様式も消さない
     assert not dlg.b_delete.isEnabled() and dlg.status.text() == shown(
         texts.Forms.NEWER_FORM
     )

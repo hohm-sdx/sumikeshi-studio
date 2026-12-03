@@ -371,7 +371,7 @@ class FormEditor(QDialog):
 
     def _side_height(self, right: QVBoxLayout) -> int:
         """右の欄の要る高さ：伸び縮みする部品（表と入力欄）を最小の高さにしたときの、幅 SIDE_WIDTH での中身の高さ。
-        中身の minimumSizeHint は、文が折り返して増える行の分を含まないので使わない（英語の文で、文が重なった）"""
+        中身の minimumSizeHint は、文が折り返して増える行の分を含まないので使わない（使うと、折り返した文が重なる）"""
         flexible = (self.table, self.words_edit, self.excludes_edit)
         for w in flexible:
             w.setMaximumHeight(w.minimumHeight())

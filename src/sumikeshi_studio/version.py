@@ -1,8 +1,8 @@
 # Copyright (C) 2026 Hideki Ohmura
 # SPDX-License-Identifier: AGPL-3.0-only
-"""ツールのバージョンと、配布用パッケージを作った日の文
+"""アプリのバージョンと、配布用パッケージを作った日の文
 
-異常終了の記録の起動の行、様式を保存したツールのバージョン（様式の .json の saved_with）、
+異常終了の記録の起動の行、様式を保存したアプリのバージョン（様式の .json の saved_with）、
 起動の画面の上のバージョンに使う。
 """
 
@@ -13,8 +13,7 @@ from . import __version__
 from .message import Msg
 from .texts import Common
 
-# 配布用パッケージの、バージョンと作った日を書いたファイル（tools/make_dist.py が作る）。前の配布用パッケージの
-# 「バージョン.txt」は読まない（新しい配布用パッケージには version.txt が入る）
+# 配布用パッケージの、バージョンと作った日を書いたファイル（tools/make_dist.py が作る）
 VERSION_FILE = "version.txt"
 MADE_PREFIX = "Built: "  # version.txt の、作った日の行の始まり
 
@@ -28,15 +27,15 @@ def _version_file() -> str | None:
 
 
 def made_at() -> str | None:
-    """配布用パッケージを作った日（例：2026-11-24）。行の残りをそのまま返すので、前の形の時刻も書いた version.txt
-    なら「2026-11-08 08:10」。開発用の環境や、書いていなければ None"""
+    """配布用パッケージを作った日（例：YYYY-MM-DD）。version.txt の行の残りをそのまま返す。開発用の環境や、
+    書いていなければ None"""
     text = _version_file() or ""
     line = next((s for s in text.splitlines() if s.startswith(MADE_PREFIX)), "")
     return line.removeprefix(MADE_PREFIX) or None
 
 
 def version_text() -> str:
-    """ツールのバージョンと、配布用パッケージの version.txt の作った日。異常終了の記録と、様式の .json の
+    """アプリのバージョンと、配布用パッケージの version.txt の作った日。異常終了の記録と、様式の .json の
     saved_with に書くので英語にする"""
     text = _version_file()
     if text is None:
@@ -47,6 +46,23 @@ def version_text() -> str:
         if made
         else f"{__version__} (no build time in {VERSION_FILE})"
     )
+
+
+def install_stamp() -> str:
+    """今のインストールを見分ける文：version_text と、version.txt を作った時刻（ナノ秒）。インストールは本体を新しい
+    フォルダに展開して入れ替えるので、同じバージョンを入れ直しても、作った時刻は変わる。最後に書いた時刻は使わない
+    （ZIP から展開すると、ZIP の中の時刻になり、入れ直しても変わらないため）。インストール先のフォルダの時刻も使わない
+    （入れ替えで、前のフォルダの作った時刻を引き継ぐことがあるため）。作った時刻を読めなければ version_text だけ"""
+    try:
+        born = getattr(
+            (Path(sys.base_prefix).parent / VERSION_FILE).stat(),
+            "st_birthtime_ns",
+            None,
+        )
+    except OSError:
+        born = None
+    text = version_text()
+    return text if born is None else f"{text}; {VERSION_FILE} created {born}"
 
 
 def version_label() -> Msg:

@@ -113,7 +113,7 @@ def log_rows(tmp_path):
 
 
 def patch_ask(monkeypatch, answer):
-    """「はい」「いいえ」の確認（widgets.ask）を、answer の答えにする。answer は、前の作り（QMessageBox.question）と同じ
+    """「はい」「いいえ」の確認（widgets.ask）を、answer の答えにする。answer は、QMessageBox.question と同じ
     引数（親・題名・文・ボタン・既定のボタン）で呼び、StandardButton.Yes を返せば「はい」。既定のボタンは、widgets.ask_box
     が作る確認のメッセージのもの（「いいえ」なら StandardButton.No）を、置き換えるときに1回だけ読んで渡す（画面を閉じる
     途中などで確認のメッセージを作らないため）。答えるあいだは、本物と同じくダイアログを出している扱いにする（その

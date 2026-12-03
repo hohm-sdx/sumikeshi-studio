@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "sumikeshi_studio"
 
-# ruff の検査と整形を流すフォルダ（開発の決まりの「コードの整形と検査」と同じ）
+# ruff の検査と整形を流すフォルダ
 RUFF_FOLDERS = ("src", "tests", "tools")
 
 
@@ -74,8 +74,8 @@ def complexity_exceptions_without_reason(paths) -> list[str]:
 
 
 def test_complexity_exceptions_have_reasons():
-    """src で複雑さの検査を外す所（# noqa）には、責務が1つで長い・複雑な理由を、規則の後ろに書いてある（関数の責務の
-    点検で、分けずに残すと決めた理由を、その場で読めるようにするため）"""
+    """src で複雑さの検査を外す所（# noqa）には、責務が1つで長い・複雑な理由を、規則の後ろに書いてある（関数を
+    分けずに残す理由を、その場で読めるようにするため）"""
     assert complexity_exceptions_without_reason(sorted(SRC.glob("*.py"))) == []
 
 

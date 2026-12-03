@@ -8,64 +8,36 @@
 # すべてのユーザー向けでは、管理者権限でこのスクリプトを起動し直す（-Elevated）。利用者のデータを消すかは、起動し直す前に、
 # アンインストールを始めた利用者の権限で尋ねて消す（管理者権限の段階は、ほかのアカウントとして動くことがあるため）。
 # 問いの答えは引数でも渡せる（-Yes・-DeleteData。試験で人の操作なしに流すため）。渡さなかった問いは尋ねる。
+# install.ps1 と共通の処理（導入先の値・文の言語・パスの比べ方・管理者権限で起動し直す処理など）は、同じフォルダの common.ps1 にある。
 param(
     [switch]$Elevated,
     [string]$Language = "",
     [switch]$Yes,
     [string]$DeleteData = "",
+    [string]$ResultFile = "",
     [switch]$NoWait
 )
 $ErrorActionPreference = "Stop"
+# common.ps1 がないか読み込めないときは、展開し直す・インストールし直すよう伝えて、2 で終える（1 で終えると、uninstall.bat が
+# 実行ポリシーなどで PowerShell がこのスクリプトを読み込めなかったと見分けて、管理者に見せるよう案内するため）。文の言語を
+# 選ぶ Msg は common.ps1 にあるので、.bat の文と同じく、英語と日本語の両方を英語から出す
+try { . "$PSScriptRoot\common.ps1" } catch {
+    $CommonMissing = @("A file needed for uninstalling (scripts\common.ps1) is missing or could not be read. Reinstall Sumikeshi Studio, and then uninstall it again.", "アンインストールに必要なファイル（scripts\common.ps1）がないか、読み込めません。墨消しスタジオをインストールし直してから、もう一度アンインストールしてください。", "Press Enter to close.", "Enter を押すと閉じます。")
+    Write-Host $CommonMissing[0]
+    Write-Host $CommonMissing[1]
+    if (-not $NoWait) {
+        Write-Host ""
+        Write-Host $CommonMissing[2]
+        Read-Host $CommonMissing[3] | Out-Null
+    }
+    exit 2
+}
 
-$AppDirName = "SumikeshiStudio"
-$UninstallKey = "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumikeshiStudio"
-$PerUserDir = Join-Path $env:LOCALAPPDATA "Programs\$AppDirName"
-$AllUsersDir = Join-Path $env:ProgramFiles $AppDirName
-$AppNames = @("墨消しスタジオ", "Sumikeshi Studio")
 $Here = Split-Path -Parent $PSScriptRoot
 [IO.Directory]::SetCurrentDirectory($env:TEMP)
 Set-Location -LiteralPath $env:TEMP
 
-# 出す文の言語。ツールと同じ順に決める：環境変数 SUMIKESHI_STUDIO_LANGUAGE、ツールの起動の画面で選んだ言語（設定の
-# ファイル settings.json の ui/language。settings.json がなければ、前のバージョンの設定のファイル SumikeshiStudio.ini の [ui] の
-# language。settings.json があって読めなければ、前のバージョンの設定のファイルは読まない）、Windows の表示の言語。管理者権限の
-# 段階は、起動し直す前に決めた言語を受け取る
-function Get-SavedLanguage {
-    $Dir = Join-Path $env:APPDATA "SumikeshiStudio"
-    $Json = Join-Path $Dir "settings.json"
-    try {
-        if (Test-Path -LiteralPath $Json) {
-            $Value = ([IO.File]::ReadAllText($Json, [Text.Encoding]::UTF8) | ConvertFrom-Json -ErrorAction Stop).'ui/language'
-            if ($Value -is [string] -and $Value -cin @("ja", "en")) { return $Value }
-            return $null
-        }
-        $Section = ""
-        foreach ($Line in Get-Content -LiteralPath (Join-Path $Dir "SumikeshiStudio.ini") -Encoding UTF8 -ErrorAction Stop) {
-            $Line = $Line.Trim()
-            if ($Line -match '^\[(.*)\]$') { $Section = $Matches[1]; continue }
-            if ($Section -eq "ui" -and $Line -match '^language\s*=\s*"?(ja|en)"?$') { return $Matches[1] }
-        }
-    } catch { }
-    return $null
-}
-$Lang = $Language
-if ($Lang -notin @("ja", "en")) { $Lang = $env:SUMIKESHI_STUDIO_LANGUAGE }
-if ($Lang -notin @("ja", "en")) { $Lang = Get-SavedLanguage }
-if (-not $Lang) { $Lang = if ((Get-UICulture).TwoLetterISOLanguageName -eq "ja") { "ja" } else { "en" } }
-function Msg([string]$Ja, [string]$En) { if ($Lang -eq "ja") { return $Ja } return $En }
-
-# path が folder の下にあるか（大文字と小文字を区別しない）
-function Test-Under([string]$Path, [string]$Folder) {
-    if (-not $Path -or -not $Folder) { return $false }
-    $p = [IO.Path]::GetFullPath($Path)
-    $f = [IO.Path]::GetFullPath($Folder).TrimEnd("\") + "\"
-    return $p.StartsWith($f, [StringComparison]::OrdinalIgnoreCase)
-}
-
-function Test-SamePath([string]$A, [string]$B) {
-    if (-not $A -or -not $B) { return $false }
-    return [IO.Path]::GetFullPath($A).TrimEnd("\").Equals([IO.Path]::GetFullPath($B).TrimEnd("\"), [StringComparison]::OrdinalIgnoreCase)
-}
+$Lang = Get-Language $Language
 
 # パスとして読めない値（使えない文字を含むなど）は、違う場所とする
 function Test-SamePathQuietly([string]$A, [string]$B) {
@@ -82,37 +54,6 @@ function Get-FormsPlace($Forms, [string]$DefaultForms, [string]$Data, [string]$S
         try { if ((Test-SamePath $Forms $Folder) -or (Test-Under $Forms $Folder)) { return "inside" } } catch { }
     }
     return "outside"
-}
-
-function Test-Elevated {
-    $Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-    return $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-}
-
-# 引数の値が、渡していない（空）か、決まった値のどれか（大文字と小文字を区別しない）か。合わなければ文を出して $false
-# （既定の答えに置き換えると、試験で意図と違う導入を流したことに気づけないため）
-function Test-Choice([string]$Name, [string]$Value, [string[]]$Allowed) {
-    if (-not $Value -or $Value -in $Allowed) { return $true }
-    Write-Host ((Msg "引数 -{0} の値（{1}）が決まりに合わないため、中止しました。-{0} は {2} にしてください。" "Stopped because the value of -{0} ({1}) is not valid. Use {2} for -{0}.") -f $Name, $Value, ($Allowed -join (Msg " か " " or ")))
-    return $false
-}
-
-# 動いているツールのプロセスを起動した人の名前（なければ空）。ツールのプロセスは、実行ファイルが folder の下にある
-# python.exe・pythonw.exe。管理者権限がなければ、ほかの利用者のプロセスのパスは読めないので、自分のプロセスだけを見る
-function Get-ToolUsers([string]$Folder, [switch]$AllUsers) {
-    $Users = @()
-    if ($AllUsers) {
-        foreach ($p in Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'") {
-            if (-not (Test-Under $p.ExecutablePath $Folder)) { continue }
-            $Owner = Invoke-CimMethod -InputObject $p -MethodName GetOwner
-            $Users += if ($Owner.User) { "$($Owner.Domain)\$($Owner.User)" } else { "?" }
-        }
-    } else {
-        foreach ($p in Get-Process -Name python, pythonw -ErrorAction SilentlyContinue) {
-            if (Test-Under $p.Path $Folder) { $Users += $env:USERNAME }
-        }
-    }
-    return @($Users | Sort-Object -Unique)
 }
 
 # 前のバージョンの設定のファイル（Qt の QSettings が書いた .ini）の値を、Qt と同じ決まりで読む。読むのは、Qt が文字列を書くときの形だけ：
@@ -185,35 +126,52 @@ function Read-Yes([string]$Question) {
 
 # プログラムを消す（自分だけは管理者権限のない段階、すべてのユーザー向けは管理者権限の段階で呼ぶ）。消せたら $true
 function Remove-Program([string]$Dir, [string]$Hive, [string]$Desktop, [string]$Programs, [switch]$AllUsers) {
-    $Users = Get-ToolUsers $Dir -AllUsers:$AllUsers
-    if ($Users.Count -gt 0) {
-        Write-Host ((Msg "墨消しスタジオが動いているため、中止しました（起動している人：{0}）。ツールを閉じてから、もう一度実行してください。ほかの人がサインインしたまま起動しているときは、閉じてもらうか、サインアウトしてもらってください。" "Stopped because Sumikeshi Studio is running (started by: {0}). Close the tool, and then run this again. If another person left it running while signed in, ask them to close it or sign out.") -f ($Users -join ", "))
+    # 同じインストール先へのインストールと同時に動かさない（インストールが展開している .new と、入れたばかりのインストール先を
+    # 消さないように）。問いに答えた後の、消す処理のあいだだけ取る
+    $Lock = Enter-InstallLock $Dir
+    if (-not $Lock) {
+        Write-Host (Msg "同じインストール先へのインストールかアンインストールが実行中のため、アンインストールしませんでした。実行中の処理が終わってから、もう一度アンインストールしてください。" "Nothing was uninstalled because setup or uninstallation for the same installation folder is running. After it finishes, uninstall again.")
         return $false
     }
-    # 名前を変えられなければ、使われているファイルがある。ここまでは何も消していない（アプリの一覧から消えて
-    # ファイルだけが残ることを避けるため、一覧の登録は、名前を変えた後に消す）
-    $Old = "$Dir.old"
-    if (Test-Path -LiteralPath $Old) { Remove-Item -LiteralPath $Old -Recurse -Force }
-    try { Rename-Item -LiteralPath $Dir -NewName (Split-Path $Old -Leaf) } catch {
-        Write-Host ((Msg "インストール先（{0}）のファイルが使われているため、中止しました。ツールやエクスプローラーなど、そのフォルダのファイルを開いているものを閉じてから、もう一度実行してください。" "Stopped because files in {0} are in use. Close the tool and anything else that has files in that folder open, and then run this again.") -f $Dir)
-        return $false
-    }
-    foreach ($Folder in @($Desktop, $Programs)) {
-        foreach ($Name in $AppNames) {
-            $Link = Join-Path $Folder "$Name.lnk"
-            if (Test-Path -LiteralPath $Link) { Remove-Item -LiteralPath $Link }
+    try {
+        $Users = Get-ToolUsers $Dir -AllUsers:$AllUsers
+        if ($Users.Count -gt 0) {
+            Write-Host ((Msg "墨消しスタジオが動いているため、中止しました（起動している人：{0}）。墨消しスタジオを閉じてから、もう一度実行してください。ほかの人がサインインしたまま起動しているときは、閉じてもらうか、サインアウトしてもらってください。" "Stopped because Sumikeshi Studio is running (started by: {0}). Close the app, and then run this again. If another person left it running while signed in, ask them to close it or sign out.") -f ($Users -join ", "))
+            return $false
         }
-    }
-    if (Test-Path "${Hive}:\$UninstallKey") { Remove-Item -Path "${Hive}:\$UninstallKey" -Recurse -Force }
-    try { Remove-Item -LiteralPath $Old -Recurse -Force } catch {
-        Write-Host ((Msg "{0} を削除できませんでした。手で削除してください。" "Could not delete {0}. Delete it manually.") -f $Old)
-    }
-    return $true
+        # 名前を変えられなければ、使われているファイルがある。ここまでは何も消していない（アプリの一覧から消えて
+        # ファイルだけが残ることを避けるため、一覧の登録は、名前を変えた後に消す）
+        $Old = "$Dir.old"
+        if (Test-Path -LiteralPath $Old) { Remove-Item -LiteralPath $Old -Recurse -Force }
+        try { Rename-Item -LiteralPath $Dir -NewName (Split-Path $Old -Leaf) } catch {
+            Write-Host ((Msg "インストール先（{0}）のファイルが使われているため、中止しました。墨消しスタジオやエクスプローラーなど、そのフォルダのファイルを開いているものを閉じてから、もう一度実行してください。" "Stopped because files in {0} are in use. Close Sumikeshi Studio and anything else that has files in that folder open, and then run this again.") -f $Dir)
+            return $false
+        }
+        foreach ($Folder in @($Desktop, $Programs)) {
+            foreach ($Name in $AppNames) {
+                $Link = Join-Path $Folder "$Name.lnk"
+                if (Test-Path -LiteralPath $Link) { Remove-Item -LiteralPath $Link }
+            }
+        }
+        if (Test-Path "${Hive}:\$UninstallKey") { Remove-Item -Path "${Hive}:\$UninstallKey" -Recurse -Force }
+        # 前のインストールが途中で止まって残した .new も消す（本体を展開した大きさのフォルダが残らないように）
+        foreach ($Left in @($Old, "$Dir.new")) {
+            if (-not (Test-Path -LiteralPath $Left)) { continue }
+            try { Remove-Item -LiteralPath $Left -Recurse -Force } catch {
+                Write-Host ((Msg "{0} を削除できませんでした。手で削除してください。" "Could not delete {0}. Delete it manually.") -f $Left)
+            }
+        }
+        return $true
+    } finally { Exit-InstallLock $Lock }
 }
 
 function Invoke-Main {
     if (-not (Test-Choice "DeleteData" $DeleteData @("y", "n"))) { return }
     if (-not (Test-Choice "Language" $Language @("ja", "en"))) { return }
+    if (Test-Wow64) {
+        Write-Host (Msg "64ビットの Windows で、32ビットの PowerShell から実行されたため、アンインストールを中止しました。インストールしたフォルダの uninstall.bat を、ダブルクリックで実行してください。" "Uninstallation stopped because it was run from 32-bit PowerShell on 64-bit Windows. Run uninstall.bat in the installation folder by double-clicking it.")
+        return
+    }
     if (Test-SamePath $Here $AllUsersDir) { $AllUsers = $true }
     elseif ((-not $Elevated) -and (Test-SamePath $Here $PerUserDir)) { $AllUsers = $false }
     else {
@@ -221,7 +179,10 @@ function Invoke-Main {
         return
     }
     if ($Elevated) {
-        if (Remove-Program $AllUsersDir "HKLM" ([Environment]::GetFolderPath("CommonDesktopDirectory")) ([Environment]::GetFolderPath("CommonPrograms")) -AllUsers) { $script:ExitCode = 0 }
+        if (Remove-Program $AllUsersDir "HKLM" ([Environment]::GetFolderPath("CommonDesktopDirectory")) ([Environment]::GetFolderPath("CommonPrograms")) -AllUsers) {
+            $script:ExitCode = 0
+            Set-ElevatedResult $ResultFile
+        }
         return
     }
     if (-not $Yes -and -not (Read-Yes ((Msg "墨消しスタジオ（{0}）をアンインストールしますか？ アンインストールするときは Y を入力して Enter を押してください（何も入力せずに Enter を押すとやめます）。[y/N]" "Uninstall Sumikeshi Studio ({0})? To uninstall, type Y and press Enter (pressing Enter alone cancels). [y/N]") -f $Here))) {
@@ -250,17 +211,11 @@ function Invoke-Main {
         }
     }
     if ($AllUsers -and -not (Test-Elevated)) {
-        Write-Host (Msg "管理者権限で続けます。表示される確認で「はい」を押すか、管理者のアカウントのパスワードを入力してください。" "Continuing with administrator rights. In the prompt that appears, click Yes or enter the password of an administrator account.")
-        # -NoWait は引き継ぐ（管理者権限のウィンドウが Enter を待つと、引数で答えを渡した呼び出し元も止まるため）
-        $Arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Elevated", "-Language", $Lang)
-        if ($NoWait) { $Arguments += "-NoWait" }
-        try {
-            $Process = Start-Process -FilePath (Join-Path $PSHOME "powershell.exe") -ArgumentList $Arguments -Verb RunAs -Wait -PassThru
-        } catch {
-            Write-Host (Msg "管理者権限での実行が取り消されたため、アンインストールしませんでした。" "Nothing was uninstalled because running with administrator rights was canceled.")
-            return
-        }
-        if ($Process.ExitCode -ne 0) { return }
+        # プログラムを消せたかは、管理者権限の段階が書いた結果で決める（ウィンドウを × で閉じると、消せていても番号が 0 で
+        # なくなり、削除すると答えたデータが残るため）。結果がなければ番号で決める
+        $Result = New-ResultPath
+        $Code = Start-Elevated $PSCommandPath @("-Elevated", "-Language", $Lang, "-ResultFile", "`"$Result`"") "uninstall"
+        if (-not (Get-ElevatedResult $Result) -and $Code -ne 0) { return }
     } elseif ($AllUsers) {
         if (-not (Remove-Program $AllUsersDir "HKLM" ([Environment]::GetFolderPath("CommonDesktopDirectory")) ([Environment]::GetFolderPath("CommonPrograms")) -AllUsers)) { return }
     } else {
@@ -278,8 +233,9 @@ function Invoke-Main {
     $script:ExitCode = 0
 }
 
-# 終了の番号。最後まで済んだとき（やめると答えたときを含む）だけ 0 にする
-$script:ExitCode = 1
+# 終了の番号。最後まで済んだとき（やめると答えたときを含む）だけ 0 にし、途中で止めたときは 2 のまま返す（1 は、PowerShell が
+# このスクリプトを読み込めなかったときの番号として、uninstall.bat が見分ける）
+$script:ExitCode = 2
 try {
     Invoke-Main
 } catch {

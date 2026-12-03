@@ -176,7 +176,7 @@ def test_fill_ranges_keeps_only_frame_lines(scale):
 
 def test_ink_and_lines_at_work_scale_uses_ink_block_and_line_min():
     """白黒にして長い線を取り出す処理は、倍率 1.0（作業画像）なら、2値化で比べる周りの大きさを INK_BLOCK、線の長さの
-    下限を LINE_MIN のまま使う（まとめる前の written_ranges の計算と同じ）"""
+    下限を LINE_MIN のまま使う"""
     gray = np.random.default_rng(0).integers(0, 256, (120, 200), dtype=np.uint8)
     gray[40:43, 10:190] = 0  # 横の線
     gray[10:110, 60:63] = 0  # 縦の線

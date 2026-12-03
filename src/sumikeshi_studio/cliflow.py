@@ -8,11 +8,12 @@ Qt を読み込まない。解析と出力は、頼む先（Port。cli.Runner �
 say・complain に渡す（文にして出すのは cli）。
 """
 
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from . import exportlog, exportplan, formstore, review, wording, worklog
+from . import datadir, exportlog, exportplan, formstore, review, wording, worklog
 from .analysis import AnalysisJob
 from .i18n import LANGUAGES
 from .message import Join, Msg
@@ -24,6 +25,15 @@ EXIT_OK = 0  # 開いたすべてのファイルを出力した（確かめる�
 EXIT_NOT_EXPORTED = 1  # 出力しなかったファイルがある
 EXIT_NOT_STARTED = 2  # どのファイルも処理しなかった（引数の誤り、様式、起動の準備）
 EXIT_STOPPED = 3  # Ctrl+C で途中で止めた
+# 使い方に出す、コマンドラインの入口の名前（配布用パッケージの .bat と、パッケージのアプリの実行の別名）
+PROGRAM = "sumikeshi-cli.bat"
+PACKAGED_PROGRAM = "sumikeshi-cli"
+
+
+def usage(kind: str | None) -> Msg:
+    """使い方の文（kind は導入の種類。datadir.install_kind）。入口の名前は、パッケージのアプリでは実行の別名、ほかは
+    配布用パッケージの .bat"""
+    return Cli.HELP(program=PACKAGED_PROGRAM if kind == datadir.PACKAGED else PROGRAM)
 
 
 def check_pages(doc: Document) -> list[tuple[Msg, list[int]]]:
@@ -142,7 +152,7 @@ def check_args(args: Args) -> None:
 
 
 def start_text(version: str, docs: list[Document], failed: list) -> Msg:
-    """処理を始めるときの1行目（ツールの名前とバージョン、開いたファイルと開けなかったファイルの数、全ページの数）"""
+    """処理を始めるときの1行目（アプリの名前とバージョン、開いたファイルと開けなかったファイルの数、全ページの数）"""
     pages = f"{sum(len(d.pages) for d in docs):,}"
     count = len(docs) + len(failed)
     return Cli.START(name=Common.APP_NAME, version=version, count=count, pages=pages)
@@ -200,6 +210,20 @@ def select_targets(
 # ---------------------------------------------------------------- 開いたファイルを1つずつ解析して出力する
 
 
+def summary_lines(done: int, failed: int, check: int) -> list[Msg]:
+    """終わりに出す行：出力したファイル・出力しなかったファイル・確かめるべきページのあるファイルの数と、作業ログの場所"""
+    return [
+        Cli.SUMMARY(done=done, failed=failed, check=check),
+        Export.LOG_PATH(file=worklog.shown_log_dir() / worklog.LOG_NAME),
+    ]
+
+
+def stopped_lines(count: int) -> list[Msg]:
+    """ファイルを開き終わる前に Ctrl+C で止めたときの行（Flow.stopped と同じ並び。どのファイルも出力せず、出力しないと
+    決めたファイルもない）。count は処理しなかったファイルの数"""
+    return [Cli.STOPPED(count=count), *summary_lines(0, 0, 0)]
+
+
 class Port(Protocol):
     """Flow が頼む、解析と出力の操作と、文を出す操作"""
 
@@ -234,6 +258,7 @@ class Flow:
         names: dict[Document, Path],
         overwrite: bool,
         not_exported: int,
+        stop: threading.Event | None = None,
     ):
         self.port = port
         self.forms = forms  # 解析に使う様式
@@ -247,14 +272,25 @@ class Flow:
         self.done = 0  # そのファイルの解析が終わったページの数
         self.token: object | None = None
         self.exporting = False
-        self.stop_requested = False
+        self.ready = False  # 解析のプロセスの準備が終わった（prepared を受け取った）
+        # Ctrl+C を受け取ったか（cli がシグナルの受け手で立てる。準備の前の区切りでも、同じものを確かめる）
+        self.stop = stop or threading.Event()
         self.code: int | None = None
 
+    @property
+    def stop_requested(self) -> bool:
+        return self.stop.is_set()
+
     def request_stop(self) -> None:
-        """Ctrl+C を受け取った（止めるのは check_stop と、次のファイルに進むとき）"""
-        self.stop_requested = True
+        """Ctrl+C を受け取った（止めるのは check_stop・prepared と、次のファイルに進むとき）"""
+        self.stop.set()
 
     def prepared(self, error: Msg | Join | None) -> None:
+        self.ready = True
+        # Ctrl+C は解析のプロセスにも届き、立ち上げの途中で終わらせることがある。その失敗より、止めたことを示す
+        if self.stop_requested:
+            self.stopped()
+            return
         if error is not None:
             failed = Common.FAILED_REASON(failed=Common.PRELOAD_FAILED, error=error)
             self.port.complain(failed)
@@ -308,7 +344,7 @@ class Flow:
         if self.stop_requested:
             self.stopped()
             return
-        # 解析のプロセスが途中で終了したページは、墨消しせずに入れるためにページを描くと、また終了するので、そのファイルは
+        # 解析中に解析のプロセスが異常終了したページは、墨消しせずに入れるためにページを描くと、また終了するので、そのファイルは
         # 出力を試さない
         crashed = [
             st.number + 1
@@ -377,8 +413,13 @@ class Flow:
         self.next_doc()
 
     def check_stop(self) -> None:
-        """Ctrl+C を受け取っていたら、解析中のファイルはそこで止める（出力中なら、出力の終わりを待つ）"""
-        if self.stop_requested and self.token is not None and not self.exporting:
+        """Ctrl+C を受け取っていたら、解析のプロセスの準備のあいだは準備を待たずに、解析中のファイルはそこで止める
+        （出力中なら、出力の終わりを待つ）"""
+        if not self.stop_requested or self.exporting:
+            return
+        if not self.ready:
+            self.stopped()
+        elif self.token is not None:
             self.port.clear()
             self.token = None
             self.stopped()
@@ -394,9 +435,8 @@ class Flow:
             return
         self.code = code
         if summary:
-            summary_line = Cli.SUMMARY(
-                done=self.exported, failed=self.not_exported, check=self.check_files
-            )
-            self.port.say(summary_line)
-            self.port.say(Export.LOG_PATH(file=worklog.log_dir() / worklog.LOG_NAME))
+            for line in summary_lines(
+                self.exported, self.not_exported, self.check_files
+            ):
+                self.port.say(line)
         self.port.quit()

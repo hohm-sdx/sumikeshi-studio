@@ -159,6 +159,8 @@ class MainWindow(QMainWindow):
             self.session.ready
         )  # 起動の準備（重いライブラリの読み込み）が終わった
         self.session.ready_changed.connect(self.preload_done)
+        # 止められた部品を読み込み直しているあいだは、画面の下の欄にそのことを出す
+        self.session.preparing_changed.connect(self.preparing_changed)
         # 準備の途中で開かれ、準備の後に開くファイルとフォルダ
         self.pending: OpenRequest | None = None
 
@@ -222,6 +224,9 @@ class MainWindow(QMainWindow):
             widget.setObjectName(name)
 
     # 起動の準備
+
+    def preparing_changed(self, _text: Msg | None):
+        self.update_state()
 
     def preload_done(self, error: Msg | Join | None):
         if error is not None:
@@ -1003,6 +1008,8 @@ class MainWindow(QMainWindow):
             self.pending,
             self.opening,
             self.opener is not None,
+            self.session.preparing,
+            self.session.blocked,
         )
         self.status.set_parts(
             [(render(t), widgets.Tone(k), render(tip)) for t, k, tip in waits + parts]
@@ -1039,6 +1046,7 @@ class MainWindow(QMainWindow):
         self.token = object()
         self.analyzer.page_done.disconnect(self.page_analyzed)
         self.session.ready_changed.disconnect(self.preload_done)
+        self.session.preparing_changed.disconnect(self.preparing_changed)
         if self.own_session:
             self.session.shutdown()
         # 開いたファイルとページの画像を手放す（画面は WA_DeleteOnClose で消える）
@@ -1079,8 +1087,7 @@ def drop_documents(docs: list[Document]) -> None:
 
     ファイルとページはお互いを参照し合う（Document.pages と PageState.doc）。断たないと、手放したファイルとページが
     循環参照のまま回収されずに残り、作業画像（1ページ約4.4MB）が、古い世代までのガベージコレクションが動くまで
-    放されない（ガベージコレクションを画面のスレッドで行う設定（guigc.py）で、断たずに200ページを開き直すと、画面の
-    プロセスのメモリの使用量が約340MB増えた）。
+    放されない。
     """
     for doc in docs:
         doc.pages = []

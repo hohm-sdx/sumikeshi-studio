@@ -35,7 +35,7 @@ class Punctuation:
 class Common:
     """2つ以上の場面に出す文"""
 
-    # ツールの名前（ウィンドウの題名・メッセージの題名・起動の画面の見出し・コマンドラインの最初の行）
+    # アプリの名前（ウィンドウの題名・メッセージの題名・起動の画面の見出し・コマンドラインの最初の行）
     APP_NAME = Msg(ja="墨消しスタジオ", en="Sumikeshi Studio")
     # 起動の画面の上に出すバージョン（開発用の環境は、version.txt がないとき）
     VERSION_LABEL = Msg(ja="バージョン {version}", en="Version {version}")
@@ -77,38 +77,44 @@ class Common:
     ERROR_WITH_KIND = Msg(ja="{kind}: {error}", en="{kind}: {error}")
     # 解析のプロセスが途中で終わったとき・起動できなかったとき（ページの解析、出力、起動の準備、様式の画面の処理）
     ANALYSIS_CRASHED = Msg(
-        ja="解析のプロセスが途中で終了しました。",
+        ja="解析のプロセスが異常終了しました。",
         en="The analysis process ended unexpectedly.",
     )
     ANALYSIS_NOT_STARTED = Msg(
         ja="解析のプロセスを起動できませんでした。",
         en="Could not start the analysis process.",
     )
-    # 起動の準備の失敗が、アプリケーション制御に止められたものだったとき（blocked は止められたことの説明、error は
-    # 例外の型の名前と文）
-    PRELOAD_BLOCKED = Msg(ja="{blocked}\n（{error}）", en="{blocked}\n({error})")
-    # 導入のとき（nativecheck）と起動のときに、止められた部品を読み込み直す前に出す文（count は止められた部品の数、
-    # attempt は読み込み直す回の番号）
-    PARTS_RETRYING = Msg(
-        ja="Windows に止められた部品（{count}個）を、読み込み直しています（{attempt}回目）…",
+    # 起動のときの部品の確認（nativecheck.check_at_start）のあいだと、止められたままのときの文（起動の画面の中央の枠、
+    # 墨消しの画面の下の欄、コマンドライン）。PARTS_WAIT の count は上限の分、PARTS_ELAPSED は確認を始めてからの時間
+    PARTS_CHECKING = Msg(
+        ja="Windows がアプリの部品を確かめています…",
+        en="Windows is checking the components of Sumikeshi Studio…",
+    )
+    PARTS_WAIT = Msg(
+        ja="終わるまで、そのままお待ちください（最長{count}分）。",
         en=(
-            "Retrying {count} component blocked by Windows (attempt {attempt})…",
-            "Retrying {count} components blocked by Windows (attempt {attempt})…",
+            "Please wait until it finishes (up to {count} minute).",
+            "Please wait until it finishes (up to {count} minutes).",
         ),
     )
-    # 起動のときに、止められた部品を上限まで読み込み直しても止められたときの文（RESTART_LATER・START_BLOCKED・
-    # Install.TELL の順に出す。names は部品の名前の並び、count はその数）
-    RESTART_LATER = Msg(
-        ja="少し待ってから、ツールを起動し直してください。",
-        en="Wait a moment, and then start the tool again.",
+    PARTS_LOCKED = Msg(
+        ja="終わるまで、ファイルを開くことと、様式の操作はできません。",
+        en="Until it finishes, you cannot open files or work with forms.",
     )
-    START_BLOCKED = Msg(
-        ja="Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（{names}）を止めました。",
-        en=(
-            "Windows Smart App Control (or your organization's application control) blocked a component of the tool ({names}).",
-            "Windows Smart App Control (or your organization's application control) blocked components of the tool ({names}).",
-        ),
+    PARTS_ELAPSED = Msg(
+        ja="経過 {minutes}分{seconds}秒", en="Elapsed: {minutes} min {seconds} s"
     )
+    # 上限を過ぎても止められたままのとき（PRELOAD_FAILED の後に出す。FIRST は、この利用者が今のインストールの部品の確認を
+    # まだ通っていない起動、AGAIN は、一度通った後の起動）
+    PARTS_BLOCKED_FIRST = Msg(
+        ja="Windows のスマート アプリ コントロール（または会社のアプリケーション制御）により、部品の読み込みが止められました。数分たってから墨消しスタジオを起動し直すと、読み込めるようになる場合があります。",
+        en="Windows Smart App Control (or your organization's application control) blocked the loading of components of Sumikeshi Studio. If you wait a few minutes and then start the app again, they may load.",
+    )
+    PARTS_BLOCKED_AGAIN = Msg(
+        ja="Windows のスマート アプリ コントロール（または会社のアプリケーション制御）により、部品の読み込みが止められました。少し待ってから、墨消しスタジオを起動し直してください。",
+        en="Windows Smart App Control (or your organization's application control) blocked the loading of components of Sumikeshi Studio. Wait a moment, and then start the app again.",
+    )
+    CLOSE_APP = Msg(ja="墨消しスタジオを閉じる", en="Close Sumikeshi Studio")
     # 範囲を墨消しするかの操作（墨消しの画面の右クリックのメニュー）。MASK は、範囲を描く画面の範囲の種類にも使う
     MASK = Msg(ja="墨消しする", en="Redact")
     UNMASK = Msg(ja="墨消ししない", en="Do not redact")
@@ -124,7 +130,7 @@ class Common:
     )
     # ページを解析しているあいだの、墨消しの画面と様式の画面のページの表示
     ANALYZING = Msg(ja="解析しています…", en="Analyzing…")
-    # ダイアログのボタン（Qt の標準のボタンは、Qt の翻訳を読み込んでいないので、ツールが文を付ける）
+    # ダイアログのボタン（Qt の標準のボタンは、Qt の翻訳を読み込んでいないので、アプリが文を付ける）
     CANCEL = Msg(ja="やめる", en="Cancel")
     YES = Msg(ja="はい", en="Yes")
     NO = Msg(ja="いいえ", en="No")
@@ -141,10 +147,10 @@ class Common:
     UNKNOWN_FORM = Msg(ja="様式不明", en="Unknown form")
     # OCR のモデルのファイルがないとき（ocr.ModelError。起動の準備の失敗として出る）
     OCR_MODEL_MISSING = Msg(
-        ja="OCR のモデルのファイルがありません（{path}）。ツールをインストールし直してください。",
-        en="The OCR model file is missing ({path}). Reinstall the tool.",
+        ja="OCR のモデルのファイルがありません（{path}）。墨消しスタジオをインストールし直してください。",
+        en="The OCR model file is missing ({path}). Reinstall Sumikeshi Studio.",
     )
-    # サンプルの様式の名前と年分（起動の画面と導入のときの問いで、入れる様式を並べる）
+    # サンプルの様式の名前と年分（起動の画面の問いで、入れる様式を並べる）
     SAMPLE_ITEM = Msg(ja="{name}（令和{year}年分）", en="{name} (Reiwa {year})")
     # 手で追加した範囲の名前（boxes.KIND_MANUAL の値は、この日本語の文のまま持つ）。墨消しの画面の凡例にも出す
     KIND_MANUAL = Msg(ja="手で追加した範囲", en="Manually added area")
@@ -751,10 +757,10 @@ class Export:
 class Cli:
     """コマンドラインからの出力"""
 
-    # 使い方と、引数の誤り（UsageError の文）
+    # 使い方と、引数の誤り（UsageError の文）。program は、コマンドラインの入口の名前（cliflow.usage）
     HELP = Msg(
-        ja="使い方：sumikeshi-cli.bat <入力のファイル・フォルダ> … --out <出力のフォルダ> [--depth <数> | --recursive] [--overwrite] [--forms <様式のフォルダ>] [--language ja|en]\nスキャンした帳票の PDF・画像を、画面を出さずに解析し、様式で決めた欄を墨消しした PDF（元の名前_redacted.pdf）を出力します。\n　　<入力のファイル・フォルダ>　PDF・画像のファイルか、フォルダ（フォルダは、直下の PDF・画像を開きます）\n　　--out <フォルダ>、-o <フォルダ>　出力先のフォルダ（あるフォルダを指定します）\n　　--depth <数>　フォルダのサブフォルダの中も、その深さまで開きます（0 は直下だけ、1 は1つ下のフォルダまで）。出力先には、フォルダからの相対パスのフォルダを作ります\n　　--recursive　フォルダのサブフォルダの中も、すべての深さまで開きます（--depth と一緒には使えません）\n　　--overwrite　出力先に同じ名前のファイルがあっても上書きします\n　　--forms <フォルダ>　使う様式のフォルダ（省くと、起動の画面で選んだ様式のフォルダ）\n　　--language ja|en　文の言語（省くと、画面と同じ言語）\n　　--help、-h　この使い方を出します\n確かめるべきページ（⚠ 要確認・⚠ 向き・様式不明・墨消しなし・✕ 処理できません）のあるファイルも出力し、そのページを知らせます。出力した後に、そのページを確かめてください。\n終了の番号：0 すべてのファイルを出力した、1 出力しなかったファイルがある、2 処理を始められなかった、3 途中で止めた",
-        en="Usage: sumikeshi-cli.bat <input files or folders> ... --out <output folder> [--depth <number> | --recursive] [--overwrite] [--forms <forms folder>] [--language ja|en]\nAnalyzes scanned PDF and image files of documents without the screen, and exports PDFs in which the fields defined in the forms are redacted (original name_redacted.pdf).\n    <input files or folders>  PDF or image files, or folders (for a folder, the PDF and image files directly in it are opened)\n    --out <folder>, -o <folder>  Output folder (an existing folder)\n    --depth <number>  Also open the subfolders of the folders, down to this depth (0 is the folder only, 1 is down to 1 subfolder level). In the output folder, folders are created with the paths relative to the opened folders\n    --recursive  Also open the subfolders of the folders, at all depths (cannot be used with --depth)\n    --overwrite  Overwrite a file with the same name in the output folder\n    --forms <folder>  Forms folder to use (if omitted, the forms folder selected on the start screen)\n    --language ja|en  Language of the messages (if omitted, the same language as the screen)\n    --help, -h  Show this usage\nFiles with pages to check (⚠ Review, ⚠ Orientation, Unknown form, No redaction, ✕ Failed) are also exported, and those pages are listed. Check those pages after the export.\nExit codes: 0 all files were exported, 1 some files were not exported, 2 processing could not start, 3 stopped partway",
+        ja="使い方：{program} <入力のファイル・フォルダ> … --out <出力のフォルダ> [--depth <数> | --recursive] [--overwrite] [--forms <様式のフォルダ>] [--language ja|en]\nスキャンした帳票の PDF・画像を、画面を出さずに解析し、様式で決めた欄を墨消しした PDF（元の名前_redacted.pdf）を出力します。\n　　<入力のファイル・フォルダ>　PDF・画像のファイルか、フォルダ（フォルダは、直下の PDF・画像を開きます）\n　　--out <フォルダ>、-o <フォルダ>　出力先のフォルダ（あるフォルダを指定します）\n　　--depth <数>　フォルダのサブフォルダの中も、その深さまで開きます（0 は直下だけ、1 は1つ下のフォルダまで）。出力先には、フォルダからの相対パスのフォルダを作ります\n　　--recursive　フォルダのサブフォルダの中も、すべての深さまで開きます（--depth と一緒には使えません）\n　　--overwrite　出力先に同じ名前のファイルがあっても上書きします\n　　--forms <フォルダ>　使う様式のフォルダ（省くと、起動の画面で選んだ様式のフォルダ）\n　　--language ja|en　文の言語（省くと、画面と同じ言語）\n　　--help、-h　この使い方を出します\n確かめるべきページ（⚠ 要確認・⚠ 向き・様式不明・墨消しなし・✕ 処理できません）のあるファイルも出力し、そのページを知らせます。出力した後に、そのページを確かめてください。ただし、あるページの解析中に解析のプロセスが異常終了したときは、そのページを含むファイルを出力しません。\n終了の番号：0 すべてのファイルを出力した、1 出力しなかったファイルがある、2 処理を始められなかった、3 途中で止めた",
+        en="Usage: {program} <input files or folders> ... --out <output folder> [--depth <number> | --recursive] [--overwrite] [--forms <forms folder>] [--language ja|en]\nAnalyzes scanned PDF and image files of documents without the screen, and exports PDFs in which the fields defined in the forms are redacted (original name_redacted.pdf).\n    <input files or folders>  PDF or image files, or folders (for a folder, the PDF and image files directly in it are opened)\n    --out <folder>, -o <folder>  Output folder (an existing folder)\n    --depth <number>  Also open the subfolders of the folders, down to this depth (0 is the folder only, 1 is down to 1 subfolder level). In the output folder, folders are created with the paths relative to the opened folders\n    --recursive  Also open the subfolders of the folders, at all depths (cannot be used with --depth)\n    --overwrite  Overwrite a file with the same name in the output folder\n    --forms <folder>  Forms folder to use (if omitted, the forms folder selected on the start screen)\n    --language ja|en  Language of the messages (if omitted, the same language as the screen)\n    --help, -h  Show this usage\nFiles with pages to check (⚠ Review, ⚠ Orientation, Unknown form, No redaction, ✕ Failed) are also exported, and those pages are listed. Check those pages after the export. However, if the analysis process ends unexpectedly while analyzing a page, the file that contains the page is not exported.\nExit codes: 0 all files were exported, 1 some files were not exported, 2 processing could not start, 3 stopped partway",
     )
     USAGE = Msg(
         ja="使い方を見るには --help を付けてください。", en="For usage, add --help."
@@ -787,7 +793,7 @@ class Cli:
         en="--depth and --recursive cannot be used together.",
     )
     UNKNOWN_OPTION = Msg(ja="知らない引数です：{arg}", en="Unknown argument: {arg}")
-    # 処理を始める前の文（name はツールの名前、pages は3桁ごとに区切ったページの数）
+    # 処理を始める前の文（name はアプリの名前、pages は3桁ごとに区切ったページの数）
     START = Msg(
         ja="{name} {version}：{count}件のファイル（全{pages}ページ）を処理します。",
         en=(
@@ -846,7 +852,7 @@ class Cli:
         en="    ✗ {name}: Not exported. {reason}",
     )
     CRASHED_PAGES = Msg(
-        ja="{pages}ページ目の解析で、解析のプロセスが途中で終了しました。",
+        ja="{pages}ページ目の解析中に、解析のプロセスが異常終了しました。",
         en="Pages on which the analysis process ended unexpectedly: {pages}.",
     )
     EXISTS = Msg(
@@ -872,104 +878,13 @@ class Cli:
     )
 
 
-class Install:
-    """導入のときに動く処理（サンプルの様式を入れる・止められた部品を確かめる）の文"""
-
-    # 導入のときに、サンプルの様式を入れるかを尋ねる文と、その結果（forminstall）
-    SAMPLES_QUESTION = Msg(
-        ja="様式のフォルダ（{folder}）に様式がありません。サンプルとして、国税庁の様式（{names}）を入れますか？ 入れるときは Y、入れないときは N を入力して Enter を押してください（何も入力せずに Enter を押すと入れます）。[Y/n]",
-        en="The forms folder ({folder}) has no forms. Add the National Tax Agency forms ({names}) as samples? Type Y to add them or N not to add them, and then press Enter (press Enter without typing anything to add them). [Y/n]",
-    )
-    SAMPLES_ADDED = Msg(
-        ja="様式のフォルダ（{folder}）に、サンプルの様式を入れました：{names}",
-        en="Added the sample forms to the forms folder ({folder}): {names}",
-    )
-    SAMPLES_NOT_ADDED = Msg(
-        ja="サンプルの様式は入れませんでした。あとで入れるときは、様式のフォルダに様式がない状態で、起動の画面の「サンプルの様式を入れる」を押してください。",
-        en='The sample forms were not added. To add them later, click "Add sample forms" on the start screen while the forms folder has no forms.',
-    )
-    HAS_FORMS = Msg(
-        ja="様式のフォルダ（{folder}）に様式があるため、サンプルの様式は入れません。",
-        en="The sample forms are not added because the forms folder ({folder}) already has forms.",
-    )
-    FORMS_APPEARED = Msg(
-        ja="尋ねているあいだに様式のフォルダ（{folder}）に様式が保存されたため、サンプルの様式は入れませんでした。",
-        en="The sample forms were not added because forms were saved to the forms folder ({folder}) while you were being asked.",
-    )
-    UNREACHABLE_CHOSEN = Msg(
-        ja="起動の画面で選んだ様式のフォルダ（{folder}）に届かないため、サンプルの様式は入れませんでした（{error}）。インストールは続けます。そのフォルダにつながる状態で様式がなければ、起動の画面の「サンプルの様式を入れる」で入れられます。",
-        en='The sample forms were not added because the forms folder selected on the start screen ({folder}) could not be reached ({error}). Setup continues. When the folder can be reached and has no forms, you can add them with "Add sample forms" on the start screen.',
-    )
-    UNREACHABLE_DEFAULT = Msg(
-        ja="既定の様式のフォルダ（{folder}）を読めないため、サンプルの様式は入れませんでした（{error}）。インストールは続けます。",
-        en="The sample forms were not added because the default forms folder ({folder}) could not be read ({error}). Setup continues.",
-    )
-    SAMPLES_FAILED = Msg(
-        ja="サンプルの様式を入れられませんでした（{error}）。途中まで入れた様式は削除しました。インストールは続けます。",
-        en="Could not add the sample forms ({error}). The forms that had been added were deleted. Setup continues.",
-    )
-    BAD_ARGUMENTS = Msg(
-        ja="引数（{arguments}）が決まりに合わないため、サンプルの様式は入れませんでした。--samples は y か n にしてください。",
-        en="The sample forms were not added because the arguments ({arguments}) are not valid. Use y or n for --samples.",
-    )
-    # 導入のときに、アプリケーション制御に止められた部品を確かめる文（nativecheck）。PART_LABEL は部品の名前
-    PART_LABEL = Msg(ja="{library}：{file}", en="{library}: {file}")
-    USED_BLOCKED = Msg(
-        ja="Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールが使う次の部品を止めました。このままでは、ツールは起動しないか、途中で止まります。",
-        en="Windows Smart App Control (or your organization's application control) blocked the following components that the tool uses. As it is, the tool will not start or will stop partway.",
-    )
-    # 部品が止められて中止したときに、前の導入があれば、USED_BLOCKED の後に足す文
-    PREVIOUS_KEPT = Msg(
-        ja="前のインストールは、そのままです。",
-        en="The previous installation is unchanged.",
-    )
-    # 上限まで読み込み直しても止められたときに、USED_BLOCKED（と PREVIOUS_KEPT）の後に足す文
-    RETRY_LATER = Msg(
-        ja="しばらく待ってから install.bat をもう一度実行すると、インストールできることがあります。",
-        en="If you wait a while and run install.bat again, setup may succeed.",
-    )
-    TELL = Msg(
-        ja="この画面のスクリーンショットを撮っておくと、原因の調査に役立つ場合があります。",
-        en="A screenshot of this window may help investigate the cause.",
-    )
-    NOT_WINDOWS = Msg(
-        ja="Windows ではないため、確かめません",
-        en="Not checked, because this is not Windows",
-    )
-    ALL_LOADED = Msg(
-        ja="ツールの部品は、すべて読み込めました。",
-        en="All components of the tool could be loaded.",
-    )
-    # 止められた部品を読み込み直して、すべて読み込めたとき（count は読み込み直した回数、seconds は確認にかかった秒数
-    # （ABOUT_SECONDS））
-    LOADED_AFTER_RETRY = Msg(
-        ja="止められた部品を{count}回読み込み直して、ツールの部品をすべて読み込めました（{seconds}）。",
-        en=(
-            "All components of the tool were loaded after {count} retry ({seconds}).",
-            "All components of the tool were loaded after {count} retries ({seconds}).",
-        ),
-    )
-    ABOUT_SECONDS = Msg(
-        ja="約{count}秒", en=("about {count} second", "about {count} seconds")
-    )
-    # 起動の準備がアプリケーション制御に止められたときの文（name は止められた部品）
-    POLICY_NAMED = Msg(
-        ja="Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（{name}）を止めました。配布用パッケージの ZIP を展開して install.bat を実行すると、止められた部品の名前が出ます。",
-        en="Windows Smart App Control (or your organization's application control) blocked a component of the tool ({name}). Extract the ZIP of the package and run install.bat to see the names of the blocked components.",
-    )
-    POLICY = Msg(
-        ja="Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品を止めました。配布用パッケージの ZIP を展開して install.bat を実行すると、止められた部品の名前が出ます。",
-        en="Windows Smart App Control (or your organization's application control) blocked a component of the tool. Extract the ZIP of the package and run install.bat to see the names of the blocked components.",
-    )
-
-
 class Start:
     """起動の画面"""
 
     # 前回、閉じる操作をせずに終わったときに、起動のときに出す文（path は異常終了の記録）
     ABNORMAL_EXIT = Msg(
-        ja="前回の起動で、ツールが閉じる操作をしないまま終わりました（ウィンドウが急に消えた場合など）。\n記録：{path}\nこの記録は、原因の調査に役立つ場合があります。",
-        en="The last time the tool was started, it ended without being closed (for example, the window suddenly disappeared).\nLog: {path}\nThis record may help investigate the cause.",
+        ja="前回の起動で、アプリが閉じる操作をしないまま終了しました（ウィンドウが急に消えた場合など）。\n記録：{path}\nこの記録は、原因の調査に役立つ場合があります。",
+        en="The last time Sumikeshi Studio was started, it ended without being closed (for example, the window suddenly disappeared).\nLog: {path}\nThis record may help investigate the cause.",
     )
     # 墨消しのまとまりの題名と説明、ドラッグで開けることの説明
     REDACT_TITLE = Msg(ja="帳票を墨消しする", en="Redact documents")
@@ -996,8 +911,8 @@ class Start:
 class Forms:
     """様式の操作"""
 
-    # 様式の保存・削除などはできたが、その後の処理でできなかったことがあるとき（起動の画面と、導入のときに様式を
-    # 入れる処理）。この後に、できなかったことを箇条で並べる
+    # 様式の保存・削除などはできたが、その後の処理でできなかったことがあるとき（起動の画面の様式の操作と、サンプルの
+    # 様式を入れる処理）。この後に、できなかったことを箇条で並べる
     DONE_BUT = Msg(
         ja="{done}。ただし、次のことができませんでした。",
         en="{done}. However, the following could not be done:",
@@ -1042,10 +957,10 @@ class Forms:
         ja="起動の画面で「様式を編集」を押し、その様式を削除してください（様式のファイルの誤りを修正してもかまいません）。起動の画面で、その様式の「使う」のチェックを外しても、ファイルを開けます。",
         en='On the start screen, click "Edit forms" and delete those forms (you may also fix the errors in the form files). You can also open files by unchecking "Use" for those forms on the start screen.',
     )
-    # 新しいバージョンのツールで保存された様式を、様式の一覧で選んだとき
+    # 新しいバージョンのアプリで保存された様式を、様式の一覧で選んだとき
     NEWER_FORM = Msg(
-        ja="新しいバージョンのツールで保存された様式です。編集するには、ツールを新しいバージョンに更新してください。",
-        en="This form was saved with a newer version of the tool. To edit it, update the tool to the newer version.",
+        ja="新しいバージョンの墨消しスタジオで保存された様式です。編集するには、墨消しスタジオを新しいバージョンに更新してください。",
+        en="This form was saved with a newer version of Sumikeshi Studio. To edit it, update the app to the newer version.",
     )
     # 保存の直前に読み直した版が、ほかの人の保存で変わっていたとき（読めなければ、保存した人と日時を出さない）
     CONFLICT_CHANGED = Msg(
@@ -1292,7 +1207,7 @@ class Forms:
         en="Files cannot be opened yet. {reason}",
     )
     # 様式の一覧：版の列の説明、様式のフォルダを読めていないときの文、削除
-    SAVED_WITH = Msg(ja="保存したツール：{version}", en="Saved with: {version}")
+    SAVED_WITH = Msg(ja="保存したバージョン：{version}", en="Saved with: {version}")
     LIST_READING = Msg(
         ja="様式のフォルダを読んでいます。", en="Reading the forms folder."
     )
@@ -1649,8 +1564,8 @@ class Forms:
         en="The file contents are not in the form format",
     )
     SPEC_NEWER = Msg(
-        ja="新しいバージョンのツールで保存された様式です（フォーマットの番号 {format}）。ツールを新しいバージョンに更新してください。",
-        en="This form was saved with a newer version of the tool (format number {format}). Update the tool to the newer version.",
+        ja="新しいバージョンの墨消しスタジオで保存された様式です（フォーマットの番号 {format}）。墨消しスタジオを新しいバージョンに更新してください。",
+        en="This form was saved with a newer version of Sumikeshi Studio (format number {format}). Update the app to the newer version.",
     )
     # 見本の画像が PNG として読めない理由（formstore.PngError。SPEC_IMAGE_PROBLEM の {problem} に入る）
     PNG_NOT_PNG = Msg(ja="PNG の画像ではありません", en="is not a PNG image")

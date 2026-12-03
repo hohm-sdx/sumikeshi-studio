@@ -10,6 +10,7 @@ import dataclasses
 import os
 import pickle
 import signal
+import sys
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -35,6 +36,7 @@ from sumikeshi_studio import (
     formstore,
     i18n,
     imaging,
+    nativecheck,
     ocr,
     pipeline,
     texts,
@@ -129,7 +131,9 @@ def fake2(qapp, monkeypatch):
 
 
 def test_preloader_tells_part_blocked_by_application_control(qapp):
-    """起動の準備で、スマート アプリ コントロールなどに部品を止められたら、何が起きたか分かる文と元の例外の文を示す"""
+    """起動の準備で、スマート アプリ コントロールなどに部品を止められたら、起動のときの部品の確認で止められたときと同じ
+    文を示す（部品の名前と元の例外の文は、画面に出さない。例外は異常終了の記録に書く）。Session は、部品を止められた
+    ことを blocked で示す"""
 
     class Blocked:
         def start(self):
@@ -143,26 +147,19 @@ def test_preloader_tells_part_blocked_by_application_control(qapp):
     pre.done.connect(got.append)
     pre.run()  # 裏のスレッドを立てずに、このスレッドで動かす（done は、画面のスレッドで後で出す）
     wait_for(qapp, lambda: got, sec=30)
-    first, second = shown(got[0]).split("\n")
-    assert first.startswith(
-        "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（cv2）を止めました。"
-    )
-    assert second == (
-        "（ImportError: DLL load failed while importing cv2: "
-        "アプリケーション制御ポリシーによってこのファイルがブロックされました。）"
-    )
-    # 英語の画面では、画面に出す文も英語にする（元の例外の文は、Windows の言語のまま）
-    i18n.set_language(i18n.EN)
+    assert got[0] == texts.Common.PARTS_BLOCKED_AGAIN
+    assert nativecheck.is_blocked(got[0])
+    # 最初の起動（上限が5分）なら、数分たってから起動し直すよう伝える文
     got.clear()
+    pre = backend.Preloader(
+        workers.screen_owner(),
+        Blocked(),
+        limit=nativecheck.FIRST_START_LIMIT,
+    )
+    pre.done.connect(got.append)
     pre.run()
     wait_for(qapp, lambda: got, sec=30)
-    first, second = shown(got[0]).split("\n")
-    assert first == (
-        "Windows Smart App Control (or your organization's application control) blocked a component of the tool "
-        "(cv2). Extract the ZIP of the package and run install.bat to see the names of the blocked components. "
-        "A screenshot of this window may help investigate the cause."
-    )
-    assert second.startswith("(ImportError: DLL load failed while importing cv2: ")
+    assert got[0] == texts.Common.PARTS_BLOCKED_FIRST
 
 
 def test_preloader_checks_parts_before_starting_analysis(qapp, monkeypatch):
@@ -177,10 +174,10 @@ def test_preloader_checks_parts_before_starting_analysis(qapp, monkeypatch):
             self.started += 1
             raise RuntimeError("試験の立ち上げ")
 
-    blocked = texts.Common.RESTART_LATER
+    blocked = texts.Common.PARTS_BLOCKED_AGAIN
 
-    def check(say):
-        say(texts.Common.PARTS_RETRYING(count=2, attempt=1))
+    def check(say, **_):
+        say(texts.Common.PARTS_CHECKING)
         return blocked
 
     analyzer = Analyzer()
@@ -191,11 +188,9 @@ def test_preloader_checks_parts_before_starting_analysis(qapp, monkeypatch):
     pre.run()
     wait_for(qapp, lambda: got, sec=30)
     assert got == [blocked] and analyzer.started == 0
-    assert [shown(t) for t in progress] == [
-        "Windows に止められた部品（2個）を、読み込み直しています（1回目）…"
-    ]
+    assert [shown(t) for t in progress] == ["Windows がアプリの部品を確かめています…"]
 
-    def broken(say):
+    def broken(say, **_):
         raise OSError("試験の確認の失敗")
 
     reported = []
@@ -225,14 +220,71 @@ def test_preloader_tells_psutil_blocked_after_check(qapp, monkeypatch):
     monkeypatch.setattr(crashlog, "report_unexpected", lambda e: None)
     owner = workers.screen_owner()
     got = []
-    pre = backend.Preloader(owner, backend.Analyzer(owner), lambda say: None)
+    pre = backend.Preloader(owner, backend.Analyzer(owner), lambda say, **_: None)
     pre.done.connect(got.append)
     pre.run()
     wait_for(qapp, lambda: got, sec=30)
-    assert shown(got[0]).startswith(
-        "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、ツールの部品（_psutil_windows）を"
-        "止めました。"
-    )
+    assert got[0] == texts.Common.PARTS_BLOCKED_AGAIN
+
+
+def test_preloader_lengthens_limit_until_parts_pass_on_this_installation(
+    qapp, monkeypatch, tmp_path
+):
+    """部品の確認の上限と覚える処理（prefs.part_check_plan）は、この利用者が今のインストール（version.install_stamp）の
+    部品の確認を通る前は FIRST_START_LIMIT（5分）と、そのインストールを覚える処理、通った後は STARTUP_LIMIT（1分）と
+    None。Preloader は、確認に上限を渡し、確認が passed を呼んだら、覚える処理を画面のスレッドで動かす（確認は起動の準備の
+    スレッドで動く）。上限まで止められたとき（passed を呼ばない）は覚えない。インストールが変われば（入れ直して version.txt
+    を作った時刻が変わる・バージョンが変わる）、また長い上限に戻る"""
+    from sumikeshi_studio import nativecheck, prefs, version
+
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    stamp = ["0.4.2 (built 2026-12-01); version.txt created 1"]
+    monkeypatch.setattr(version, "install_stamp", lambda: stamp[0])
+    seen = []
+
+    def check(passes):
+        def run(say, *, limit, passed):
+            seen.append((limit, threading.current_thread() is threading.main_thread()))
+            if passes:
+                passed()
+            return None if passes else nativecheck.blocked_text(limit)
+
+        return run
+
+    class Analyzer:
+        def start(self):
+            raise RuntimeError("試験の立ち上げ")
+
+    def preload(passes):
+        got = []
+        limit, remember = prefs.part_check_plan()
+        pre = backend.Preloader(
+            workers.screen_owner(), Analyzer(), check(passes), limit, remember
+        )
+        pre.done.connect(got.append)
+        threading.Thread(target=pre.run).start()
+        wait_for(qapp, lambda: got, sec=30)
+        qapp.processEvents()
+        return got
+
+    unexpected = []
+    monkeypatch.setattr(crashlog, "report_unexpected", unexpected.append)
+    # 上限まで止められたときは、止められた文が届き、思わぬ例外の経路を通らない
+    assert preload(False) == [nativecheck.blocked_text(nativecheck.FIRST_START_LIMIT)]
+    assert unexpected == []
+    assert prefs.parts_checked() is None
+    preload(True)
+    assert prefs.parts_checked() == stamp[0]
+    assert prefs.part_check_plan() == (nativecheck.STARTUP_LIMIT, None)
+    preload(True)
+    stamp[0] = "0.4.2 (built 2026-12-01); version.txt created 2"
+    preload(True)
+    first, short = nativecheck.FIRST_START_LIMIT, nativecheck.STARTUP_LIMIT
+    assert [limit for limit, _ in seen] == [first, first, short, first]
+    assert not any(main for _, main in seen)  # 確認は、起動の準備のスレッドで動く
+    assert prefs.parts_checked() == stamp[0]
+    # 上限を渡さない Session（墨消しの画面を単独で開いたとき）は、STARTUP_LIMIT
+    assert backend.Preloader(workers.screen_owner(), Analyzer()).limit == short
 
 
 def test_session_tells_retrying_text_until_preloaded(qapp, monkeypatch):
@@ -240,11 +292,11 @@ def test_session_tells_retrying_text_until_preloaded(qapp, monkeypatch):
     終わったら None に戻す。部品が通ったら、解析のプロセスの準備が終わる前に None に戻す"""
     from sumikeshi_studio import nativecheck
 
-    retry = texts.Common.PARTS_RETRYING(count=1, attempt=1)
+    retry = texts.Common.PARTS_CHECKING
 
-    def check(say):
+    def check(say, **_):
         say(retry)
-        return texts.Common.RESTART_LATER
+        return texts.Common.PARTS_BLOCKED_AGAIN
 
     monkeypatch.setattr(nativecheck, "check_at_start", check)
     session = backend.Session(workers.screen_owner())
@@ -252,12 +304,16 @@ def test_session_tells_retrying_text_until_preloaded(qapp, monkeypatch):
     session.preparing_changed.connect(lambda text: seen.append(session.preparing))
     session.ready_changed.connect(ready.append)
     session.start()
-    wait_for(qapp, lambda: ready, sec=30)
+    # 止められたときは、止められた文（ready_changed）の後に、確認が終わったこと（checking が偽）を知らせる
+    wait_for(qapp, lambda: ready and not session.checking, sec=30)
     session.shutdown()
     assert seen == [retry]
-    assert session.preparing is None and session.error == texts.Common.RESTART_LATER
+    assert (
+        session.preparing is None and session.error == texts.Common.PARTS_BLOCKED_AGAIN
+    )
+    assert session.blocked and not session.checking
 
-    def passed(say):
+    def passed(say, **_):
         say(retry)
 
     cleared = threading.Event()
@@ -283,6 +339,399 @@ def test_session_tells_retrying_text_until_preloaded(qapp, monkeypatch):
     session.start()
     wait_for(qapp, lambda: ready, sec=30)
     assert seen == [retry, None] and ready == [None]
+
+
+class FakeChild:
+    """別のプロセスの部品の確認（PartCheckChild）の代わり：kind と reason を返す。retry なら、返す前に読み込み直す前の文を
+    say に渡す。hold を渡すと、stop で止めるまで返らない（そのときは STOPPED）"""
+
+    def __init__(self, kind, reason="", retry=False, hold=None):
+        self.kind, self.reason, self.retry, self.hold = kind, reason, retry, hold
+        self.limits, self.stops = [], 0
+
+    def __call__(self, limit, say):  # Preloader が作る
+        self.limits.append(limit)
+        self.say = say
+        return self
+
+    def run(self):
+        if self.retry:
+            self.say(texts.Common.PARTS_CHECKING)
+        if self.hold is not None:
+            assert self.hold.wait(30)
+            return backend.PartCheckChild.STOPPED, "was stopped"
+        return self.kind, self.reason
+
+    def stop(self):
+        self.stops += 1
+        if self.hold is not None:
+            self.hold.set()
+
+
+class ReadyAnalyzer:
+    """解析のプロセスの代わり：fail に入れた例外を、start の1回目から順に出し、尽きたら終わった準備を返す。ready_error を
+    渡すと、準備（返した Future）がその例外で終わる"""
+
+    def __init__(self, fail=(), ready_error=None):
+        self.fail, self.ready_error, self.started = list(fail), ready_error, 0
+
+    def start(self):
+        self.started += 1
+        if self.fail:
+            raise self.fail.pop(0)
+        future = Future()
+        if self.ready_error is not None:
+            future.set_exception(self.ready_error)
+        else:
+            future.set_result(1)
+        return future
+
+
+def policy_error():
+    return ImportError(
+        "DLL load failed while importing _psutil_windows: "
+        "アプリケーション制御ポリシーによってこのファイルがブロックされました。"
+    )
+
+
+def run_preloader(
+    qapp, child, analyzer, limit=nativecheck.FIRST_START_LIMIT, remember=None
+):
+    """child を使う Preloader を、このスレッドで動かし、出した合図を順に返す（done が出るまで待つ。出さないときは、
+    合図を待たずに返す）"""
+    events = []
+    pre = backend.Preloader(
+        workers.screen_owner(), analyzer, limit=limit, remember=remember, child=child
+    )
+    pre.done.connect(lambda error: events.append(("done", error)))
+    pre.checked.connect(lambda: events.append(("checked",)))
+    pre.rechecking.connect(lambda: events.append(("rechecking",)))
+    pre.progress.connect(lambda text: events.append(("progress", text)))
+    pre.run()
+    wait_for(qapp, lambda: any(e[0] == "done" for e in events), sec=30)
+    qapp.processEvents()
+    return events
+
+
+def test_preloader_checks_parts_in_separate_process(qapp, monkeypatch):
+    """画面から起動したとき（child を使うとき）は、部品の確認を別のプロセスで行う。通ったら、覚える処理を画面の
+    スレッドで動かしてから、解析のプロセスを立ち上げる。止められたら、上限まで止められたときの文にする（このプロセスの
+    中では確かめない）。上限を過ぎても終わらなかったら、確かめ直さずに同じ文にし、異常終了の記録に理由を書く。読み込み
+    直す前の文は progress で知らせる"""
+    written = []
+    monkeypatch.setattr(crashlog, "write", written.append)
+    monkeypatch.setattr(
+        nativecheck,
+        "check_at_start",
+        lambda *a, **k: pytest.fail("このプロセスで確かめた"),
+    )
+    remembered = []
+    child = FakeChild(backend.PartCheckChild.PASSED, retry=True)
+    analyzer = ReadyAnalyzer()
+    events = run_preloader(
+        qapp,
+        child,
+        analyzer,
+        remember=lambda: remembered.append(threading.current_thread()),
+    )
+    assert child.limits == [nativecheck.FIRST_START_LIMIT]
+    assert remembered == [threading.main_thread()] and analyzer.started == 1
+    assert events == [
+        ("progress", texts.Common.PARTS_CHECKING),
+        ("checked",),
+        ("progress", None),
+        ("done", None),
+    ]
+    assert written == []
+    for kind, reason in (
+        (backend.PartCheckChild.BLOCKED, ""),
+        (backend.PartCheckChild.TIMEOUT, "did not finish within 90 s; stopped it"),
+    ):
+        analyzer = ReadyAnalyzer()
+        events = run_preloader(qapp, FakeChild(kind, reason), analyzer, limit=60)
+        # 止められた文を先に出す（checked を受けた側が、止められたかを見られるように）
+        assert events == [("done", texts.Common.PARTS_BLOCKED_AGAIN), ("checked",)]
+        assert analyzer.started == 0
+    assert written == [
+        "part check: the separate process did not finish within 90 s; stopped it"
+    ]
+
+
+def test_preloader_checks_again_in_this_process_when_child_fails(qapp, monkeypatch):
+    """別のプロセスが異常のとき（起動できない・0 と 20 のほかの番号で終わった）は、異常終了の記録に理由を書き、
+    rechecking を出してから、このプロセスの中で確かめ直す（check_at_start に、同じ上限と、通ったときに覚える処理を渡す）。
+    確かめ直して止められたら、止められたときの文にする"""
+    written, checks = [], []
+    monkeypatch.setattr(crashlog, "write", written.append)
+
+    def check(say, *, limit, passed, **_):
+        checks.append(limit)
+        if outcome[0]:
+            passed()
+            return None
+        return nativecheck.blocked_text(limit)
+
+    monkeypatch.setattr(nativecheck, "check_at_start", check)
+    remembered = []
+    outcome = [True]
+    reason = "ended with exit code 1 (last output: ModuleNotFoundError: x)"
+    events = run_preloader(
+        qapp,
+        FakeChild(backend.PartCheckChild.ABNORMAL, reason),
+        ReadyAnalyzer(),
+        remember=lambda: remembered.append(1),
+    )
+    assert events == [("rechecking",), ("checked",), ("progress", None), ("done", None)]
+    assert checks == [nativecheck.FIRST_START_LIMIT] and remembered == [1]
+    assert written == [
+        f"part check: the separate process {reason}; checking again in this process"
+    ]
+    outcome[0] = False
+    analyzer = ReadyAnalyzer()
+    events = run_preloader(
+        qapp,
+        FakeChild(backend.PartCheckChild.ABNORMAL, "could not be started (x)"),
+        analyzer,
+    )
+    assert events == [
+        ("rechecking",),
+        ("done", texts.Common.PARTS_BLOCKED_FIRST),
+        ("checked",),
+    ]
+    assert analyzer.started == 0
+
+
+def test_preloader_checks_again_when_child_raises(qapp, monkeypatch):
+    """別のプロセスの部品の確認が、思わぬ例外を出したときも（読むスレッドを立てられないなど）、ほかの異常と同じく、異常終了
+    の記録に理由を書き、このプロセスの中で確かめ直す（起動の画面が「確かめています…」のまま押せなくならないように）"""
+    written = []
+    monkeypatch.setattr(crashlog, "write", written.append)
+    monkeypatch.setattr(nativecheck, "check_at_start", lambda say, **_: None)
+
+    class RaisingChild(FakeChild):
+        def run(self):
+            raise RuntimeError("can't start new thread")
+
+    events = run_preloader(
+        qapp, RaisingChild(backend.PartCheckChild.PASSED), ReadyAnalyzer()
+    )
+    assert events == [("rechecking",), ("checked",), ("progress", None), ("done", None)]
+    reason = "raised RuntimeError: can't start new thread"
+    assert written == [
+        f"part check: the separate process {reason}; checking again in this process"
+    ]
+
+
+def test_preloader_checks_again_when_blocked_after_child_passed(qapp, monkeypatch):
+    """別のプロセスで通った後に、このプロセスが部品の読み込みで止められたら（psutil など。止められたときの文になる失敗）、
+    異常終了の記録に理由を書き、このプロセスの中で確かめ直してから、起動の準備をやり直す。解析のプロセスが止められた
+    ときと、このプロセスで確かめて通った後に止められたときは、確かめ直さない"""
+    written, checks = [], []
+    monkeypatch.setattr(crashlog, "write", written.append)
+    monkeypatch.setattr(crashlog, "report_unexpected", lambda e: None)
+
+    def check(say, *, limit, passed, **_):
+        checks.append(limit)
+
+    monkeypatch.setattr(nativecheck, "check_at_start", check)
+    analyzer = ReadyAnalyzer(fail=[policy_error()])
+    events = run_preloader(
+        qapp, FakeChild(backend.PartCheckChild.PASSED), analyzer, limit=60
+    )
+    assert events == [
+        ("checked",),
+        ("progress", None),
+        ("rechecking",),
+        ("checked",),
+        ("progress", None),
+        ("done", None),
+    ]
+    assert analyzer.started == 2 and checks == [60]
+    recheck = (
+        "part check: passed in the separate process, but this process was blocked"
+        " when loading parts; checking again in this process"
+    )
+    assert written == [recheck]
+    # 解析のプロセス（準備）が止められたときは、確かめ直さない
+    written.clear()
+    events = run_preloader(
+        qapp,
+        FakeChild(backend.PartCheckChild.PASSED),
+        ReadyAnalyzer(ready_error=policy_error()),
+        limit=60,
+    )
+    assert events[-1] == ("done", texts.Common.PARTS_BLOCKED_AGAIN)
+    assert ("rechecking",) not in events and written == [] and checks == [60]
+
+
+def test_preloader_checks_again_only_once_after_child(qapp, monkeypatch):
+    """起動の準備が部品の読み込みで止められたときに、このプロセスの中で確かめ直すのは、別のプロセスで通った後だけ。別の
+    プロセスが異常で、このプロセスの中ですでに確かめ直した後は、もう一度確かめ直さない（上限の時間をもう一度待たせない）。
+    画面のプロセスの重いライブラリ（export・imaging）の読み込みが止められたときも、別のプロセスで通った後なら確かめ直す"""
+    import builtins
+
+    written, checks = [], []
+    monkeypatch.setattr(crashlog, "write", written.append)
+    monkeypatch.setattr(crashlog, "report_unexpected", lambda e: None)
+
+    def check(say, *, limit, passed, **_):
+        checks.append(limit)
+        passed()
+
+    monkeypatch.setattr(nativecheck, "check_at_start", check)
+    # 別のプロセスが異常で確かめ直した後に、準備が止められた
+    events = run_preloader(
+        qapp,
+        FakeChild(backend.PartCheckChild.ABNORMAL, "could not be started (x)"),
+        ReadyAnalyzer(fail=[policy_error(), policy_error()]),
+        limit=60,
+    )
+    assert events.count(("rechecking",)) == 1 and checks == [60]
+    assert events[-1] == ("done", texts.Common.PARTS_BLOCKED_AGAIN)
+    # 別のプロセスで通った後に、export・imaging の読み込みが止められた（1回だけ）
+    checks.clear()
+    real_import = builtins.__import__
+    failed = []
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if level == 1 and not name and "imaging" in (fromlist or ()) and not failed:
+            failed.append(1)
+            raise policy_error()
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    events = run_preloader(
+        qapp, FakeChild(backend.PartCheckChild.PASSED), ReadyAnalyzer(), limit=60
+    )
+    monkeypatch.setattr(builtins, "__import__", real_import)
+    assert failed == [1] and checks == [60]
+    assert events.count(("rechecking",)) == 1 and events[-1] == ("done", None)
+
+
+def test_preloader_stop_ends_child_without_notices(qapp):
+    """stop（アプリを閉じるとき）は、別のプロセスの部品の確認を止め、その後は何も知らせない"""
+    hold = threading.Event()
+    child = FakeChild(backend.PartCheckChild.PASSED, hold=hold)
+    events = []
+    pre = backend.Preloader(workers.screen_owner(), ReadyAnalyzer(), child=child)
+    for name in ("done", "checked", "rechecking", "progress"):
+        getattr(pre, name).connect(lambda *a, name=name: events.append(name))
+    pre.start()
+    wait_for(qapp, lambda: pre.child is not None, sec=30)
+    pre.stop()
+    pre.thread.join(30)
+    qapp.processEvents()
+    assert not pre.thread.is_alive() and child.stops == 1 and events == []
+
+
+def test_session_rechecking_and_shutdown_stop_child(qapp):
+    """Session は、確かめ直し始めたら（rechecking）、確認のあいだに戻し、確認を始めた時刻を今にする。shutdown は、別の
+    プロセスの部品の確認を止める"""
+    session = backend.Session(workers.screen_owner())
+    seen = []
+    session.rechecking.connect(
+        lambda: seen.append((session.checking, session.check_started))
+    )
+    before = time.monotonic()
+    session._rechecking()
+    assert seen and seen[0][0] and seen[0][1] >= before
+
+    class Pre:
+        stopped = 0
+
+        def stop(self):
+            self.stopped += 1
+
+    session.preloader = Pre()
+    session.shutdown()
+    assert session.preloader.stopped == 1
+
+
+def child_script(tmp_path, body: str) -> list[str]:
+    """PartCheckChild に渡す、別のプロセスのコマンド（body を動かす Python）"""
+    script = tmp_path / "child.py"
+    script.write_text(body, "utf-8")
+    return [sys.executable, "-I", str(script)]
+
+
+@pytest.mark.parametrize(
+    ("body", "kind", "reason"),
+    [
+        (
+            f"print({nativecheck.CHILD_RETRYING!r}, flush=True)\nprint('other')\n",
+            "passed",
+            "",
+        ),
+        ("import sys\nsys.exit(20)\n", "blocked", ""),
+        (
+            "import sys\nprint('line 1')\nprint('ModuleNotFoundError: no module')\nsys.exit(3)\n",
+            "abnormal",
+            "ended with exit code 3 (last output: line 1 | ModuleNotFoundError: no module)",
+        ),
+    ],
+)
+def test_part_check_child_reads_lines_and_exit_code(tmp_path, body, kind, reason):
+    """PartCheckChild は、別のプロセスの読み込み直す前の行で say に文を渡し、終了の番号で結果を決める（0 は通った、20 は
+    止められた、ほかは異常で、最後の出力を理由に入れる）"""
+    said = []
+    child = backend.PartCheckChild(60, said.append, child_script(tmp_path, body))
+    assert child.run() == (kind, reason)
+    assert said == ([texts.Common.PARTS_CHECKING] if kind == "passed" else [])
+
+
+def test_part_check_child_timeout_start_failure_and_stop(tmp_path, monkeypatch):
+    """上限に余裕を足した秒を過ぎても終わらなければ止めて TIMEOUT、起動できなければ ABNORMAL、stop で止めたら STOPPED"""
+    monkeypatch.setattr(backend, "CHILD_MARGIN", 0.5)
+    sleeper = child_script(tmp_path, "import time\ntime.sleep(60)\n")
+    child = backend.PartCheckChild(0.5, lambda text: None, sleeper)
+    started = time.monotonic()
+    assert child.run() == ("timeout", "did not finish within 1 s; stopped it")
+    assert time.monotonic() - started < 20 and child.process.poll() is not None
+    missing = backend.PartCheckChild(
+        60, lambda text: None, [str(tmp_path / "なし.exe")]
+    )
+    kind, reason = missing.run()
+    assert kind == "abnormal" and reason.startswith(
+        "could not be started (FileNotFoundError"
+    )
+    child = backend.PartCheckChild(60, lambda text: None, sleeper)
+    result = []
+    worker = threading.Thread(target=lambda: result.append(child.run()))
+    worker.start()
+    end = time.monotonic() + 20
+    while child.process is None and time.monotonic() < end:
+        time.sleep(0.05)
+    child.stop()
+    worker.join(20)
+    assert result == [("stopped", "was stopped")]
+    stopped = backend.PartCheckChild(60, lambda text: None, sleeper)
+    stopped.stop()
+    assert stopped.run() == ("stopped", "was stopped before starting")
+
+
+def test_part_check_child_command_and_window(monkeypatch):
+    """別のプロセスの部品の確認は、受け取った上限の秒を、起動するコマンド（--limit）に渡す。Windows では、画面の
+    プロセス（pythonw.exe）から python.exe を起動しても、コンソールのウィンドウを出さない（CREATE_NO_WINDOW）"""
+    from sumikeshi_studio import nativecheck
+
+    child = backend.PartCheckChild(123, lambda text: None)
+    assert child.command == nativecheck.child_command(123)
+    assert child.command[child.command.index("--limit") + 1] == "123"
+    seen = []
+
+    def popen(command, **options):
+        seen.append((command, options))
+        raise OSError("試験の起動")
+
+    assert backend.CREATE_NO_WINDOW == 0x08000000
+    for platform, flags in (("win32", backend.CREATE_NO_WINDOW), ("linux", 0)):
+        monkeypatch.setattr(sys, "platform", platform)
+        seen.clear()
+        kind, _ = backend.PartCheckChild(
+            123, lambda text: None, ["python.exe"], popen=popen
+        ).run()
+        assert kind == "abnormal"
+        assert seen[0][1]["creationflags"] == flags
 
 
 def test_process_count(monkeypatch):
@@ -1225,9 +1674,9 @@ def test_native_exception_is_told_from_ordinary_os_errors():
 def test_windows_exception_ends_analysis_process(qapp, scan, monkeypatch):
     """解析のプロセスで、Windows の例外から作られた OSError が出たら（PDFium の中の C++ の例外を ctypes が受け止めたとき）、
     その解析のプロセスを終わらせ、ほかの異常終了と同じに扱う：ページの解析では、作り直して1ページずつやり直し、2回目で
-    「解析のプロセスが途中で終了しました。」にする。call() と出力の墨消しも同じく失敗する。その後も、作り直した解析の
+    「解析のプロセスが異常終了しました。」にする。call() と出力の墨消しも同じく失敗する。その後も、作り直した解析の
     プロセスで、ほかのページの解析・call()・出力の墨消しができる（同じプロセスで続けると、PDFium が取ったメモリが残り、
-    後の墨消しがメモリの上限で失敗した）"""
+    後の墨消しがメモリの上限で失敗するため）"""
     monkeypatch.setenv(backend.ENV_PROCESSES, "1")
     a = backend.Analyzer(workers.screen_owner())
     try:

@@ -83,7 +83,7 @@ TITLE_WORDS = {
 
 
 def work_image(page: imaging.SourcePage) -> np.ndarray:
-    """ツールの解析と同じ手順で、向きと傾きを直した作業画像にする"""
+    """アプリの解析と同じ手順で、向きと傾きを直した作業画像にする"""
     gray = cv2.cvtColor(imaging.render(page, dpi=imaging.WORK_DPI), cv2.COLOR_RGB2GRAY)
     turned = imaging.correct(gray, orientation.detect(gray).quarter_turns, 0)
     return imaging.correct(turned, 0, imaging.estimate_skew(turned))
@@ -109,7 +109,7 @@ def build(form_id: str, reread_lines: bool = False) -> tuple[dict, np.ndarray]:
     h, w = work.shape
     fields, rects = [], []
     for label, x, y, fw, fh in PUBLIC_FIELDS[public]:
-        # 3様式の欄は、どれも上下左右に印刷された枠の線がある（公開様式で確かめた）
+        # 3様式の欄は、どれも上下左右に印刷された枠の線がある
         fields.append(
             {
                 "name": label,
@@ -142,7 +142,7 @@ def build(form_id: str, reread_lines: bool = False) -> tuple[dict, np.ndarray]:
         },
         # 読み直すときは、塗る前の作業画像から読む（範囲を描く画面で登録するときと同じ）
         "lines": lines,
-        # ここから下は、型の作り方の記録（ツールは読まない）
+        # ここから下は、型の作り方の記録（アプリは読まない）
         "source": pdf.name,
         "source_url": SOURCE_URL + pdf.name,
         "source_sha256": hashlib.sha256(pdf.read_bytes()).hexdigest(),

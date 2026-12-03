@@ -429,7 +429,7 @@ def test_check_pages_and_worklog_columns(tmp_path, monkeypatch):
     doc.pages[0].result = result([auto()])
     doc.pages[1].result = result([auto()], confident=False)
     doc.pages[2].result = result([], form=formstore.UNKNOWN, notes=UNKNOWN_NOTES)
-    set_failure(doc.pages[3], "解析のプロセスが途中で終了しました。")
+    set_failure(doc.pages[3], "解析のプロセスが異常終了しました。")
     doc.pages[4].result = result([], confident=False)
     doc.pages[4].deleted = True
     assert cliflow.check_pages(doc) == [
@@ -477,7 +477,7 @@ def test_worklog_match_columns():
     )
     doc.pages[5].result = dataclasses.replace(result([auto()]), points=(700,))
     doc.pages[5].deleted = True
-    set_failure(doc.pages[6], "解析のプロセスが途中で終了しました。")
+    set_failure(doc.pages[6], "解析のプロセスが異常終了しました。")
     doc.pages[7].result = dataclasses.replace(
         result([auto()], notes=(Note(NoteKind.VARIANT, names=(forms.FUYOU,)),)),
         variant=True,
@@ -1220,6 +1220,27 @@ def test_wait_parts():
     ]
     assert shown(reviewpresenter.wait_parts(None, False, [], None)) == [
         ("起動の準備をしています…", tones.NEUTRAL, "OCR などを読み込んでいます")
+    ]
+    # 止められた部品を読み込み直しているあいだは、起動の画面の枠の見出しと同じ文。部品を止められて起動の準備が
+    # できなかったときは、起動の画面と同じ文を、中立の色で「✕」を付けずに出す
+    assert shown(
+        reviewpresenter.wait_parts(
+            None, False, [], None, preparing=texts.Common.PARTS_CHECKING
+        )
+    )[0][:2] == ("Windows がアプリの部品を確かめています…", tones.NEUTRAL)
+    assert shown(
+        reviewpresenter.wait_parts(
+            texts.Common.PARTS_BLOCKED_AGAIN, False, [], None, blocked=True
+        )
+    ) == [
+        (
+            (
+                "起動の準備ができませんでした。Windows のスマート アプリ コントロール（または会社のアプリケーション制御）"
+                "により、部品の読み込みが止められました。少し待ってから、墨消しスタジオを起動し直してください。"
+            ),
+            tones.NEUTRAL,
+            "",
+        )
     ]
     assert shown(reviewpresenter.wait_parts(None, False, [Path("a.pdf")], None))[0][
         2

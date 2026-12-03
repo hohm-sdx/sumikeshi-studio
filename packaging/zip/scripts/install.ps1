@@ -3,89 +3,61 @@
 # 墨消しスタジオ（Sumikeshi Studio）配布用パッケージの導入と更新：導入の種類（自分だけ・この PC のすべてのユーザー）を
 # 選び、決まった場所に入れて、アプリの一覧とショートカットに登録する。通信しない。
 # 本体は、配布用パッケージの app\app.zip にある（中身が、そのまま導入先のフォルダになる）。app\app.json の値で app.zip を
-# 確かめてから、導入先の横の .new に展開し、.new の Python で部品を確かめてから、前の導入（.old に名前を変える）と入れ替える。
+# 確かめてから、導入先の横の .new に展開し、ファイルの数を確かめてから、前の導入（.old に名前を変える）と入れ替える。
 # 展開したフォルダは、移さず、消さない（何も書き込まない）。
+# インストールの途中では、展開した実行ファイル（同梱の Python など）を起動しない。ふるまいを見るウイルス対策製品は、同じ
+# プロセスが書いた実行ファイルをそのプロセスが起動すると、そのプロセスを終了させることがあるため。
 # このスクリプトは展開したフォルダの scripts\ にあり、展開したフォルダ（.bat のあるフォルダ）は -Source で受け取る。
 # すべてのユーザー向けでは、管理者権限でこのスクリプトを起動し直す（-Elevated）。管理者権限の段階は、UAC で入力した
-# 管理者のアカウントとして動くことがあるので、利用者ごとのこと（サンプルの様式・設定・その利用者のデスクトップ）はしない。
+# 管理者のアカウントとして動くことがあるので、利用者ごとのこと（設定・その利用者のデスクトップ）はしない。
 # 前のインストールが見つかれば、種類は尋ねずに同じ種類で更新する。
-# 問いの答えは引数でも渡せる（-Kind・-Samples。試験で人の操作なしに流すため）。渡さなかった問いは尋ねる。
+# 種類の問いの答えは引数でも渡せる（-Kind。試験で人の操作なしに流すため）。渡さなければ尋ねる。
+# uninstall.ps1 と共通の処理（導入先の値・文の言語・パスの比べ方・管理者権限で起動し直す処理など）は、同じフォルダの common.ps1 にある。
 param(
     [Parameter(Mandatory = $true)][string]$Source,
     [switch]$Elevated,
     [string]$Language = "",
     [string]$WindowsLanguage = "",
     [string]$Kind = "",
-    [string]$Samples = "",
+    [string]$ResultFile = "",
     [switch]$NoWait
 )
 $ErrorActionPreference = "Stop"
+# common.ps1 がないか読み込めないときは、展開し直す・インストールし直すよう伝えて、2 で終える（1 で終えると、install.bat が
+# 実行ポリシーなどで PowerShell がこのスクリプトを読み込めなかったと見分けて、管理者に見せるよう案内するため）。文の言語を
+# 選ぶ Msg は common.ps1 にあるので、.bat の文と同じく、英語と日本語の両方を英語から出す
+try { . "$PSScriptRoot\common.ps1" } catch {
+    $CommonMissing = @("scripts\common.ps1 was not found or could not be read. Extract the whole ZIP again, and then run install.bat.", "配布用パッケージの scripts\common.ps1 が見つからないか、読み込めません。ZIP をもう一度すべて展開してから、install.bat を実行してください。", "Press Enter to close.", "Enter を押すと閉じます。")
+    Write-Host $CommonMissing[0]
+    Write-Host $CommonMissing[1]
+    if (-not $NoWait) {
+        Write-Host ""
+        Write-Host $CommonMissing[2]
+        Read-Host $CommonMissing[3] | Out-Null
+    }
+    exit 2
+}
 
-$AppDirName = "SumikeshiStudio"
-$UninstallKey = "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumikeshiStudio"
 $Publisher = "Hideki Ohmura"
 $InfoUrl = "https://github.com/hohm-sdx/sumikeshi-studio/releases"
-# ショートカットとアプリの一覧が指すアイコンのファイル（導入先からの相対パス。ツールのパッケージの中にある）
+# ショートカットとアプリの一覧が指すアイコンのファイル（導入先からの相対パス。アプリのパッケージの中にある）
 $IconFile = "python\Lib\site-packages\sumikeshi_studio\icons\sumikeshi-studio.ico"
-$PerUserDir = Join-Path $env:LOCALAPPDATA "Programs\$AppDirName"
-$AllUsersDir = Join-Path $env:ProgramFiles $AppDirName
 # "C:\x\." の形で渡される（.bat の %~dp0 は \ で終わり、"…\" と渡すと末尾の \" が引用符の文字と読まれるため）
 $Source = [IO.Path]::GetFullPath($Source).TrimEnd("\")
 # 本体の ZIP と、その値（バージョン・ZIP の名前・ファイルの数・大きさ・SHA-256。make_dist.py が書く）
 $AppZip = Join-Path $Source "app\app.zip"
 $AppJson = Join-Path $Source "app\app.json"
-# 展開に要る空きの見込み：展開した大きさに、この割合を掛ける（.pyc への変換と、ファイルの置き方で増える分）
+# 展開に要る空きの見込み：展開した大きさに、この割合を掛ける（ファイルの置き方で増える分）
 $SpaceMargin = 1.25
 
-# 出す文の言語。ツールと同じ順に決める：環境変数 SUMIKESHI_STUDIO_LANGUAGE、ツールの起動の画面で選んだ言語（設定の
-# ファイル settings.json の ui/language。settings.json がなければ、前のバージョンの設定のファイル SumikeshiStudio.ini の [ui] の
-# language。settings.json があって読めなければ、前のバージョンの設定のファイルは読まない）、Windows の表示の言語。管理者権限の
-# 段階は、起動し直す前に決めた言語を受け取る
-function Get-SavedLanguage {
-    $Dir = Join-Path $env:APPDATA "SumikeshiStudio"
-    $Json = Join-Path $Dir "settings.json"
-    try {
-        if (Test-Path -LiteralPath $Json) {
-            $Value = ([IO.File]::ReadAllText($Json, [Text.Encoding]::UTF8) | ConvertFrom-Json -ErrorAction Stop).'ui/language'
-            if ($Value -is [string] -and $Value -cin @("ja", "en")) { return $Value }
-            return $null
-        }
-        $Section = ""
-        foreach ($Line in Get-Content -LiteralPath (Join-Path $Dir "SumikeshiStudio.ini") -Encoding UTF8 -ErrorAction Stop) {
-            $Line = $Line.Trim()
-            if ($Line -match '^\[(.*)\]$') { $Section = $Matches[1]; continue }
-            if ($Section -eq "ui" -and $Line -match '^language\s*=\s*"?(ja|en)"?$') { return $Matches[1] }
-        }
-    } catch { }
-    return $null
-}
-$Lang = $Language
-if ($Lang -notin @("ja", "en")) { $Lang = $env:SUMIKESHI_STUDIO_LANGUAGE }
-if ($Lang -notin @("ja", "en")) { $Lang = Get-SavedLanguage }
-if (-not $Lang) { $Lang = if ((Get-UICulture).TwoLetterISOLanguageName -eq "ja") { "ja" } else { "en" } }
-function Msg([string]$Ja, [string]$En) { if ($Lang -eq "ja") { return $Ja } return $En }
-$env:SUMIKESHI_STUDIO_LANGUAGE = $Lang
+$Lang = Get-Language $Language
 # ショートカットとアプリの一覧の名前は、Windows の表示の言語で決める（管理者権限の段階は、起動し直す前の値を受け取る。
 # 管理者のアカウントの表示の言語が違うことがあるため）
 $WinLang = $WindowsLanguage
 if ($WinLang -notin @("ja", "en")) { $WinLang = if ((Get-UICulture).TwoLetterISOLanguageName -eq "ja") { "ja" } else { "en" } }
 function WinMsg([string]$Ja, [string]$En) { if ($WinLang -eq "ja") { return $Ja } return $En }
 $AppName = WinMsg "墨消しスタジオ" "Sumikeshi Studio"
-$AppNames = @("墨消しスタジオ", "Sumikeshi Studio")
 $Tell = Msg "この画面のスクリーンショットを撮っておくと、原因の調査に役立つ場合があります。" "A screenshot of this window may help investigate the cause."
-
-# path が folder の下にあるか（大文字と小文字を区別しない）
-function Test-Under([string]$Path, [string]$Folder) {
-    if (-not $Path -or -not $Folder) { return $false }
-    $p = [IO.Path]::GetFullPath($Path)
-    $f = [IO.Path]::GetFullPath($Folder).TrimEnd("\") + "\"
-    return $p.StartsWith($f, [StringComparison]::OrdinalIgnoreCase)
-}
-
-function Test-SamePath([string]$A, [string]$B) {
-    if (-not $A -or -not $B) { return $false }
-    return [IO.Path]::GetFullPath($A).TrimEnd("\").Equals([IO.Path]::GetFullPath($B).TrimEnd("\"), [StringComparison]::OrdinalIgnoreCase)
-}
 
 # path が導入先（とその .old・.new）と同じかその中なら、そのフォルダ。どれでもなければ $null
 function Get-InstalledFolder([string]$Path) {
@@ -103,58 +75,49 @@ function Test-NetworkPath([string]$Path) {
     try { return (New-Object IO.DriveInfo([IO.Path]::GetPathRoot($Path))).DriveType -eq [IO.DriveType]::Network } catch { return $false }
 }
 
-function Test-Elevated {
-    $Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-    return $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-}
+# 前のバージョンを32ビットの PowerShell からすべてのユーザー向けに入れたときの場所（Program Files (x86) と、
+# WOW6432Node の登録）。今のバージョンは、32ビットの PowerShell ではインストールしない（Test-Wow64）ので、ここにあるものは
+# 前のバージョンで、すべてのユーザー向けの更新で置き換える（そのままでは、アプリの一覧に2つ並び、32ビットの場所のものは
+# 設定の画面からアンインストールできない）
+$X86Dir = if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} $AppDirName } else { "" }
+$X86Key = $UninstallKey -replace "^Software\\", "Software\WOW6432Node\"
 
-# 引数の値が、渡していない（空）か、決まった値のどれか（大文字と小文字を区別しない）か。合わなければ文を出して $false
-# （既定の答えに置き換えると、試験で意図と違う導入を流したことに気づけないため）
-function Test-Choice([string]$Name, [string]$Value, [string[]]$Allowed) {
-    if (-not $Value -or $Value -in $Allowed) { return $true }
-    Write-Host ((Msg "引数 -{0} の値（{1}）が決まりに合わないため、中止しました。-{0} は {2} にしてください。" "Stopped because the value of -{0} ({1}) is not valid. Use {2} for -{0}.") -f $Name, $Value, ($Allowed -join (Msg " か " " or ")))
-    return $false
-}
+function Test-X86Install { return ($X86Dir -and (Test-Path -LiteralPath $X86Dir)) -or (Test-Path "HKLM:\$X86Key") }
 
-# スマート アプリ コントロールや会社のアプリケーション制御に止められたか（Windows のエラーの番号 4551）
-function Test-Blocked($ErrorRecord) {
-    $e = $ErrorRecord.Exception
-    while ($e) {
-        if ($e -is [System.ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 4551) { return $true }
-        if ($e.Message -match "アプリケーション制御|Application Control") { return $true }
-        $e = $e.InnerException
-    }
-    return $false
-}
-
-# 動いているツールのプロセスを起動した人の名前（なければ空）。ツールのプロセスは、実行ファイルが folder の下にある
-# python.exe・pythonw.exe。管理者権限がなければ、ほかの利用者のプロセスのパスは読めないので、自分のプロセスだけを見る
-function Get-ToolUsers([string]$Folder, [switch]$AllUsers) {
-    $Users = @()
-    if ($AllUsers) {
-        foreach ($p in Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'") {
-            if (-not (Test-Under $p.ExecutablePath $Folder)) { continue }
-            $Owner = Invoke-CimMethod -InputObject $p -MethodName GetOwner
-            $Users += if ($Owner.User) { "$($Owner.Domain)\$($Owner.User)" } else { "?" }
-        }
-    } else {
-        foreach ($p in Get-Process -Name python, pythonw -ErrorAction SilentlyContinue) {
-            if (Test-Under $p.Path $Folder) { $Users += $env:USERNAME }
-        }
-    }
-    return @($Users | Sort-Object -Unique)
+# 32ビットの場所の前のバージョンを消す（管理者権限の段階）。なければ何もしない。動いているか消せなければ、文を出して $false
+function Remove-X86Install {
+    if (-not (Test-X86Install)) { return $true }
+    $Stop = (Msg "前のバージョンの墨消しスタジオ（{0}）を削除できないため、中止しました。墨消しスタジオを閉じてから、もう一度実行してください。" "Setup stopped because the previous version of Sumikeshi Studio ({0}) could not be deleted. Close Sumikeshi Studio, and then run this again.") -f $X86Dir
+    if ($X86Dir -and (Get-ToolUsers $X86Dir -AllUsers).Count -gt 0) { Write-Host $Stop; return $false }
+    try {
+        if ($X86Dir -and (Test-Path -LiteralPath $X86Dir)) { Remove-Item -LiteralPath $X86Dir -Recurse -Force }
+        if (Test-Path "HKLM:\$X86Key") { Remove-Item -Path "HKLM:\$X86Key" -Recurse -Force }
+    } catch { Write-Host $Stop; return $false }
+    Write-Host ((Msg "前のバージョンの墨消しスタジオ（{0}）を削除しました。" "Removed the previous version of Sumikeshi Studio ({0}).") -f $X86Dir)
+    return $true
 }
 
 # 前に途中で止まったときに残ったフォルダ（.new・.old）を消す。導入先がなく .old があるとき（入れ替えと、前の導入を元に
 # 戻す処理の両方が失敗した後）は、.old を消さずに導入先の名前に戻す（.old が前の導入で、消すと、この導入が止まったときに
-# 使えるものがなくなる）
+# 使えるものがなくなる）。消せなければ（アプリが動いている・エクスプローラーでそのフォルダを開いているなど）、閉じるものと
+# 次にすることを出して $false を返す
 function Remove-Leftovers([string]$Dir) {
     if ((Test-Path -LiteralPath "$Dir.old") -and -not (Test-Path -LiteralPath $Dir)) {
         Rename-Item -LiteralPath "$Dir.old" -NewName (Split-Path $Dir -Leaf)
     }
     foreach ($Path in @("$Dir.new", "$Dir.old")) {
-        if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force }
+        if (-not (Test-Path -LiteralPath $Path)) { continue }
+        try {
+            Remove-Item -LiteralPath $Path -Recurse -Force
+        } catch {
+            Write-Host ((Msg "前回のインストールで残ったフォルダ（{0}）を削除できず、インストールを中止しました。" "Setup was stopped because the folder left by the previous installation ({0}) could not be deleted.") -f $Path)
+            Write-Host (Msg "墨消しスタジオを閉じてください。上のフォルダをウィンドウで開いている場合は、そのウィンドウも閉じてください。" "Close Sumikeshi Studio. If the folder above is open in a window, close that window as well.")
+            Write-Host (Msg "その後、もう一度 install.bat を実行してください。" "Then run install.bat again.")
+            Write-Host (Msg "それでもインストールが完了しない場合は、PC を再起動してから実行してください。" "If setup still does not finish, restart the PC and then run it again.")
+            return $false
+        }
     }
+    return $true
 }
 
 # app.json を読み、app.zip の大きさと SHA-256 が app.json の値と同じかを確かめる。同じなら app.json の値を返す。ないか違えば、
@@ -185,36 +148,8 @@ function Get-FreeBytes([string]$Folder) {
     return (New-Object IO.DriveInfo([IO.Path]::GetPathRoot($Folder))).AvailableFreeSpace
 }
 
-# .new の同梱の Python を起動できるか（-B。.new に .pyc を書かない。.pyc の中のパスが .new のままになるため）と、ツールの部品を
-# 読み込めるか（nativecheck。止められた部品は、nativecheck が上限まで読み込み直す）を確かめる。止められたときは $false（文は、
-# ここか nativecheck が出す）。前の導入があれば（$Previous）、部品が止められて中止したときの文に、前の導入がそのままであることを
-# 入れる
-function Test-AppPython([string]$New, [bool]$Previous) {
-    $Python = Join-Path $New "python\python.exe"
-    try {
-        & $Python -I -B -c "pass"
-    } catch {
-        if (Test-Blocked $_) {
-            Write-Host ((Msg "Windows のスマート アプリ コントロール（または会社のアプリケーション制御）が、同梱の Python（python\python.exe）の起動を止めました。このパソコンでは、このままではツールを使えません。{0}" "Windows Smart App Control (or your organization's application control) blocked the bundled Python (python\python.exe) from starting. The tool cannot be used on this PC as it is. {0}") -f $Tell)
-            return $false
-        }
-        throw
-    }
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host ((Msg "同梱の Python（python\python.exe）が、終了の番号 {0} で終わりました。ZIP をすべて展開し直してから、もう一度実行してください。{1}" "The bundled Python (python\python.exe) ended with exit code {0}. Extract all files from the ZIP again, and then run this again. {1}") -f $LASTEXITCODE, $Tell)
-        return $false
-    }
-    Write-Host (Msg "ツールの部品を読み込めるかを確かめています…" "Checking that the components of the tool can be loaded…")
-    $CheckArguments = @("-I", "-B", "-m", "sumikeshi_studio.nativecheck")
-    if ($Previous) { $CheckArguments += "--previous" }
-    $Code = Invoke-Python $Python $CheckArguments
-    if ($Code -eq 20) { return $false }
-    if ($Code -ne 0) { Write-Host ((Msg "部品を確かめられませんでした（終了の番号 {0}）。インストールは続けます。" "Could not check the components (exit code {0}). Setup continues.") -f $Code) }
-    return $true
-}
-
-# 本体（app.zip）を導入先 Dir に入れる：空きを確かめ、Dir.new に展開してファイルの数を app.json と比べ、Dir.new の Python で
-# 部品を確かめてから、前の導入を Dir.old に名前を変え、Dir.new を Dir に名前を変える。どこかで止まったときは、Dir.new を消して
+# 本体（app.zip）を導入先 Dir に入れる：空きを確かめ、Dir.new に展開してファイルの数を app.json と比べてから、前の導入を
+# Dir.old に名前を変え、Dir.new を Dir に名前を変える。どこかで止まったときは、Dir.new を消して
 # $false を返す（Dir.old に名前を変えられなければ、使われているファイルがあるとして中止する。Dir.new を Dir に名前を変え
 # られなければ、Dir.old を Dir に戻す。次の導入の始めの Remove-Leftovers が Dir.old を消すので、残したままにしない）
 function Install-Files([string]$Dir, $App) {
@@ -242,7 +177,7 @@ function Install-Files([string]$Dir, $App) {
             Write-Host ((Msg "展開したファイルの数（{0}）が、配布用パッケージの数（{1}）と合わないため、中止しました。ZIP をもう一度すべて展開してから、実行してください。" "Stopped because the number of extracted files ({0}) does not match the package ({1}). Extract all files from the ZIP again, and then run this again.") -f $Count, $App.files)
             $Ok = $false
         } else {
-            $Ok = Test-AppPython $New (Test-Path -LiteralPath $Dir)
+            $Ok = $true
         }
     } catch {
         Write-Host ($Cannot -f $New, $_.Exception.Message)
@@ -251,7 +186,7 @@ function Install-Files([string]$Dir, $App) {
     $HadOld = $false
     if ($Ok -and (Test-Path -LiteralPath $Dir)) {
         try { Rename-Item -LiteralPath $Dir -NewName (Split-Path $Old -Leaf); $HadOld = $true } catch {
-            Write-Host ((Msg "インストール先（{0}）のファイルが使われているため、中止しました。ツールやエクスプローラーなど、そのフォルダのファイルを開いているものを閉じてから、もう一度実行してください。" "Stopped because files in {0} are in use. Close the tool and anything else that has files in that folder open, and then run this again.") -f $Dir)
+            Write-Host ((Msg "インストール先（{0}）のファイルが使われているため、中止しました。墨消しスタジオやエクスプローラーなど、そのフォルダのファイルを開いているものを閉じてから、もう一度実行してください。" "Stopped because files in {0} are in use. Close Sumikeshi Studio and anything else that has files in that folder open, and then run this again.") -f $Dir)
             $Ok = $false
         }
     }
@@ -276,7 +211,7 @@ function Install-Files([string]$Dir, $App) {
     # Remove-Leftovers が消す
     try { Remove-Item -LiteralPath $New -Recurse -Force } catch { }
     if (-not $Restored) {
-        Write-Host ((Msg "インストール先（{0}）を新しいファイルに入れ替えられず、前のインストールも元に戻せなかったため、中止しました（{1}）。ツールを使う前に、フォルダ {2} の名前を {3} に戻すか、もう一度インストールしてください。" "Stopped because {0} could not be replaced with the new files, and the previous installation could not be restored ({1}). Before using the tool, rename the folder {2} to {3}, or install again.") -f $Dir, $Reason, $Old, (Split-Path $Dir -Leaf))
+        Write-Host ((Msg "インストール先（{0}）を新しいファイルに入れ替えられず、前のインストールも元に戻せなかったため、中止しました（{1}）。墨消しスタジオを使う前に、フォルダ {2} の名前を {3} に戻すか、もう一度インストールしてください。" "Stopped because {0} could not be replaced with the new files, and the previous installation could not be restored ({1}). Before using Sumikeshi Studio, rename the folder {2} to {3}, or install again.") -f $Dir, $Reason, $Old, (Split-Path $Dir -Leaf))
     } elseif ($HadOld) {
         Write-Host ((Msg "インストール先（{0}）を新しいファイルに入れ替えられなかったため、中止しました（{1}）。前のインストールは、そのままです。少し待ってから、もう一度実行してください。" "Stopped because {0} could not be replaced with the new files ({1}). The previous installation is unchanged. Wait a moment, and then run this again.") -f $Dir, $Reason)
     } else {
@@ -285,28 +220,22 @@ function Install-Files([string]$Dir, $App) {
     return $false
 }
 
-# 初回の起動を速くするため、ライブラリとツール本体のコードを中間の形（.pyc）に変換しておく（導入先で行う）。
-# 失敗しても、ツールは変換なしで動く
-function Invoke-Compile([string]$Dir) {
-    Write-Host (Msg "初回の起動を速くする準備をしています（数十秒かかります）…" "Preparing to make the first start faster (this takes tens of seconds)…")
-    & (Join-Path $Dir "python\python.exe") -I -W ignore::SyntaxWarning -m compileall -q -j 0 (Join-Path $Dir "python\Lib\site-packages") | Out-Null
-    if ($LASTEXITCODE -ne 0) { Write-Host (Msg "準備の一部ができませんでした。ツールは起動できます。" "Part of the preparation could not be done. The tool can still be started.") }
-}
-
 # アプリの一覧に登録する（Hive は HKCU か HKLM）
 function Register-App([string]$Hive, [string]$Dir, [string]$Name, [string]$Version) {
     $Key = "${Hive}:\$UninstallKey"
     New-Item -Path $Key -Force | Out-Null
-    $PowerShell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
+    # アンインストールは、cmd.exe で uninstall.bat を起動する（PowerShell が uninstall.ps1 を読み込めなかったとき、uninstall.bat が
+    # 文を出して待つため。/s は、/c の後の外側の引用符だけを外させる）
+    $Cmd = Join-Path ([Environment]::SystemDirectory) "cmd.exe"
     $Size = [int]((Get-ChildItem -LiteralPath $Dir -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1KB)
     $Values = [ordered]@{
         "DisplayName"     = $Name
         "DisplayVersion"  = $Version
         "Publisher"       = $Publisher
         "InstallLocation" = $Dir
-        "InstallDate"     = (Get-Date -Format "yyyyMMdd")
+        "InstallDate"     = (Get-Date).ToString("yyyyMMdd", [Globalization.CultureInfo]::InvariantCulture)
         "DisplayIcon"     = "$(Join-Path $Dir $IconFile),0"
-        "UninstallString" = "`"$PowerShell`" -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Dir 'scripts\uninstall.ps1')`""
+        "UninstallString" = "`"$Cmd`" /d /s /c `"`"$(Join-Path $Dir 'uninstall.bat')`"`""
         "URLInfoAbout"    = $InfoUrl
     }
     foreach ($Item in $Values.GetEnumerator()) {
@@ -353,35 +282,7 @@ function Show-Update([string]$Old, [string]$New) {
 }
 
 function Show-Running([string[]]$Users) {
-    Write-Host ((Msg "墨消しスタジオが動いているため、中止しました（起動している人：{0}）。ツールを閉じてから、もう一度実行してください。ほかの人がサインインしたまま起動しているときは、閉じてもらうか、サインアウトしてもらってください。" "Stopped because Sumikeshi Studio is running (started by: {0}). Close the tool, and then run this again. If another person left it running while signed in, ask them to close it or sign out.") -f ($Users -join ", "))
-}
-
-# 同じ導入先への導入を、同時に1つだけ動かす：導入先ごとの名前付きの mutex を取る。ほかの導入が持っていれば、何も変えずに
-# 中止する文を出して $null を返す（後から始めた導入が、前の導入が部品の確認に使っている .new を消さないように）。導入の
-# プロセスが途中で終わったときは、Windows が mutex を放すので、次の導入は止まらない（放されずに残った mutex を取ると
-# AbandonedMutexException になるが、取れている）。名前は Global\ に置く（すべてのユーザー向けは、ほかの利用者が別の
-# セッションで同時に始めることがあるため）
-function Enter-InstallLock([string]$Dir) {
-    $Bytes = [Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($Dir).TrimEnd("\").ToLowerInvariant())
-    $Sha = [Security.Cryptography.SHA256]::Create()
-    try { $Hash = -join ($Sha.ComputeHash($Bytes)[0..15] | ForEach-Object { $_.ToString("x2") }) } finally { $Sha.Dispose() }
-    $Mutex = $null
-    try {
-        $Mutex = New-Object System.Threading.Mutex($false, "Global\SumikeshiStudio-Install-$Hash")
-        if ($Mutex.WaitOne(0)) { return $Mutex }
-    } catch [System.Threading.AbandonedMutexException] {
-        return $Mutex
-    } catch [UnauthorizedAccessException] {
-        # ほかの利用者の導入が作った mutex を開けない（その導入が動いている）
-    }
-    if ($Mutex) { $Mutex.Dispose() }
-    Write-Host (Msg "同じインストール先へのインストールが実行中のため、中止しました。実行中のインストールが終わってから、もう一度実行してください。" "Stopped because another setup to the same installation folder is running. Run this again after that setup finishes.")
-    return $null
-}
-
-function Exit-InstallLock($Mutex) {
-    try { $Mutex.ReleaseMutex() } catch { }
-    $Mutex.Dispose()
+    Write-Host ((Msg "墨消しスタジオが動いているため、中止しました（起動している人：{0}）。墨消しスタジオを閉じてから、もう一度実行してください。ほかの人がサインインしたまま起動しているときは、閉じてもらうか、サインアウトしてもらってください。" "Stopped because Sumikeshi Studio is running (started by: {0}). Close the app, and then run this again. If another person left it running while signed in, ask them to close it or sign out.") -f ($Users -join ", "))
 }
 
 function Remove-Old([string]$Dir) {
@@ -394,24 +295,17 @@ function Remove-Old([string]$Dir) {
 function Install-PerUser($App) {
     $Dir = $PerUserDir
     $Lock = Enter-InstallLock $Dir
-    if (-not $Lock) { return }
+    if (-not $Lock) { Write-Host (Msg "同じインストール先へのインストールかアンインストールが実行中のため、中止しました。実行中の処理が終わってから、もう一度実行してください。" "Stopped because setup or uninstallation for the same installation folder is running. Run this again after it finishes."); return }
     try {
-        Remove-Leftovers $Dir
+        if (-not (Remove-Leftovers $Dir)) { return }
         $Users = Get-ToolUsers $Dir
         if ($Users.Count -gt 0) { Show-Running $Users; return }
         Show-Update (Get-InstalledVersion "HKCU") $App.version
         if (-not (Install-Files $Dir $App)) { return }
-        Invoke-Compile $Dir
         Register-App "HKCU" $Dir (WinMsg "墨消しスタジオ" "Sumikeshi Studio") $App.version
         $Previous = New-Shortcuts $Dir ([Environment]::GetFolderPath("Desktop")) ([Environment]::GetFolderPath("Programs"))
-        # 様式のフォルダに様式がなければ、サンプルの様式（名前と年分を示す）を入れるかを、この画面で尋ねる（-Samples を
-        # 渡したときは尋ねずにその答えにする）
-        $FormArguments = @("-I", "-m", "sumikeshi_studio.forminstall", "--years")
-        if ($Samples) { $FormArguments += @("--samples", $Samples.ToLower()) }
-        $Code = Invoke-Python (Join-Path $Dir "python\python.exe") $FormArguments
-        if ($Code -ne 0) { Write-Host ((Msg "サンプルの様式を入れる処理が、終了の番号 {0} で終わりました。インストールは続けます。" "The step that adds the sample forms ended with exit code {0}. Setup continues.") -f $Code) }
         Remove-Old $Dir
-        Write-Host ((Msg "インストールしました（{0}）。スタートメニューとデスクトップの「{1}」から起動できます。展開したフォルダ（{2}）は、削除してかまいません。" "Installed in {0}. Start the tool from `"{1}`" on the Start menu or the desktop. You can delete the extracted folder ({2}).") -f $Dir, $AppName, $Source)
+        Write-Host ((Msg "インストールしました（{0}）。スタートメニューとデスクトップの「{1}」から起動できます。展開したフォルダ（{2}）は、削除してかまいません。" "Installed in {0}. Start the app from `"{1}`" on the Start menu or the desktop. You can delete the extracted folder ({2}).") -f $Dir, $AppName, $Source)
         # 前の形で使っていたフォルダに新しい ZIP を展開し直して実行したときは、そのフォルダが展開したフォルダなので、上の文と
         # 重ねて示さない
         if ($Previous -and (Test-Path -LiteralPath $Previous) -and -not (Test-SamePath $Previous $Source)) { Write-Host ((Msg "前のデスクトップのショートカットは、{0} を指していました。そのフォルダはもう使わないので、削除してかまいません。" "The previous desktop shortcut pointed to {0}. That folder is no longer used, and you can delete it.") -f $Previous) }
@@ -423,27 +317,21 @@ function Install-PerUser($App) {
 function Install-AllUsers($App) {
     $Dir = $AllUsersDir
     $Lock = Enter-InstallLock $Dir
-    if (-not $Lock) { return }
+    if (-not $Lock) { Write-Host (Msg "同じインストール先へのインストールかアンインストールが実行中のため、中止しました。実行中の処理が終わってから、もう一度実行してください。" "Stopped because setup or uninstallation for the same installation folder is running. Run this again after it finishes."); return }
     try {
-        Remove-Leftovers $Dir
+        if (-not (Remove-Leftovers $Dir)) { return }
         $Users = Get-ToolUsers $Dir -AllUsers
         if ($Users.Count -gt 0) { Show-Running $Users; return }
+        if (-not (Remove-X86Install)) { return }
         Show-Update (Get-InstalledVersion "HKLM") $App.version
         # 新しく書いたファイルは、Program Files の権限を引き継ぐ
         if (-not (Install-Files $Dir $App)) { return }
-        Invoke-Compile $Dir
         Register-App "HKLM" $Dir (WinMsg "墨消しスタジオ（すべてのユーザー）" "Sumikeshi Studio (all users)") $App.version
         New-Shortcuts $Dir ([Environment]::GetFolderPath("CommonDesktopDirectory")) ([Environment]::GetFolderPath("CommonPrograms")) | Out-Null
         Remove-Old $Dir
         $script:ExitCode = 0
+        Set-ElevatedResult $ResultFile
     } finally { Exit-InstallLock $Lock }
-}
-
-# 同梱の Python を、同じコンソールで、出力を取り込まずに動かし、終了の番号を返す（問いを出す処理は、出力を取り込むと
-# 問いの文が画面に出ないため）
-function Invoke-Python([string]$Exe, [string[]]$Arguments) {
-    $Process = Start-Process -FilePath $Exe -ArgumentList $Arguments -NoNewWindow -Wait -PassThru
-    return $Process.ExitCode
 }
 
 # ---------------------------------------------------------------- 始めの確認と、種類の選び方
@@ -451,7 +339,7 @@ function Invoke-Python([string]$Exe, [string[]]$Arguments) {
 # 両方あるときは空（種類を尋ね、選んだ種類の確かめで止める）
 function Get-InstalledKind {
     $PerUser = (Test-Path "HKCU:\$UninstallKey") -or (Test-Path -LiteralPath $PerUserDir)
-    $AllUsers = (Test-Path "HKLM:\$UninstallKey") -or (Test-Path -LiteralPath $AllUsersDir)
+    $AllUsers = (Test-Path "HKLM:\$UninstallKey") -or (Test-Path -LiteralPath $AllUsersDir) -or (Test-X86Install)
     if ($PerUser -and -not $AllUsers) { return "1" }
     if ($AllUsers -and -not $PerUser) { return "2" }
     return ""
@@ -472,9 +360,12 @@ function Get-KindAnswer {
 
 function Invoke-Main {
     if (-not (Test-Choice "Kind" $Kind @("1", "2"))) { return }
-    if (-not (Test-Choice "Samples" $Samples @("y", "n"))) { return }
     if (-not (Test-Choice "Language" $Language @("ja", "en"))) { return }
     if (-not (Test-Choice "WindowsLanguage" $WindowsLanguage @("ja", "en"))) { return }
+    if (Test-Wow64) {
+        Write-Host (Msg "64ビットの Windows で、32ビットの PowerShell から実行されたため、インストールを中止しました。展開したフォルダの install.bat を、ダブルクリックで実行してください。" "Setup stopped because it was run from 32-bit PowerShell on 64-bit Windows. Run install.bat in the extracted folder by double-clicking it.")
+        return
+    }
     # 導入したフォルダ（とその .old・.new）の中から実行すると、入れ替えで、動いているこのスクリプトのフォルダを .old に入れて
     # 消してしまう
     if (Get-InstalledFolder $Source) {
@@ -498,8 +389,9 @@ function Invoke-Main {
             Write-Host (Msg "管理者として実行されているため、自分だけのインストールはできません。install.bat を、右クリックの「管理者として実行」でなく、ダブルクリックで実行してください。" "Just-for-me installation cannot be done because setup is running as administrator. Run install.bat by double-clicking it, not with `"Run as administrator`".")
             return
         }
-        if ((Test-Path "HKLM:\$UninstallKey") -or (Test-Path -LiteralPath $AllUsersDir)) {
-            Write-Host ((Msg "この PC には、すべてのユーザー向けの墨消しスタジオがあります（{0}）。自分だけのインストールはしません。すべてのユーザー向けのものを使ってください。" "Sumikeshi Studio for all users is already installed on this PC ({0}). Just-for-me installation is not done. Use the installation for all users.") -f $AllUsersDir)
+        if ((Test-Path "HKLM:\$UninstallKey") -or (Test-Path -LiteralPath $AllUsersDir) -or (Test-X86Install)) {
+            $Found = if ((Test-Path "HKLM:\$UninstallKey") -or (Test-Path -LiteralPath $AllUsersDir)) { $AllUsersDir } else { $X86Dir }
+            Write-Host ((Msg "この PC には、すべてのユーザー向けの墨消しスタジオがあります（{0}）。自分だけのインストールはしません。すべてのユーザー向けのものを使ってください。" "Sumikeshi Studio for all users is already installed on this PC ({0}). Just-for-me installation is not done. Use the installation for all users.") -f $Found)
             return
         }
         Install-PerUser $App
@@ -513,30 +405,34 @@ function Invoke-Main {
         # 割り当てたネットワークのドライブはログオン セッションごとにあり、管理者権限のプロセス（UAC で入力した別の
         # アカウントや、別のログオン セッション）からは見えないことがある
         if (Test-NetworkPath $Source) {
-            Write-Host (Msg "ネットワーク上のフォルダからは、すべてのユーザー向けにインストールできません（管理者権限では、ネットワークのドライブを読めないことがあるため）。ダウンロードなど、この PC の中のフォルダに ZIP を展開してから、もう一度実行してください。" "Setup for all users cannot be run from a network folder (the network drive may not be readable with administrator rights). Extract the ZIP to a folder on this PC, such as Downloads, and then run this again.")
+            Write-Host (Msg "ネットワーク上のフォルダからは、すべてのユーザー向けにインストールできません（管理者権限では、ネットワークのドライブを読めないことがあるため）。この PC の中のフォルダ（「ダウンロード」など）に ZIP を展開してから、もう一度実行してください。" "Setup for all users cannot be run from a network folder (the network drive may not be readable with administrator rights). Extract the ZIP to a folder on this PC (such as your Downloads folder), and then run this again.")
             return
         }
-        Write-Host (Msg "管理者権限で続けます。表示される確認で「はい」を押すか、管理者のアカウントのパスワードを入力してください。" "Continuing with administrator rights. In the prompt that appears, click Yes or enter the password of an administrator account.")
-        # -NoWait は引き継ぐ（管理者権限のウィンドウが Enter を待つと、引数で答えを渡した呼び出し元も止まるため）
-        $Arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Source", "`"$Source`"", "-Elevated", "-Language", $Lang, "-WindowsLanguage", $WinLang)
-        if ($NoWait) { $Arguments += "-NoWait" }
-        try {
-            $Process = Start-Process -FilePath (Join-Path $PSHOME "powershell.exe") -ArgumentList $Arguments -Verb RunAs -Wait -PassThru
-        } catch {
-            Write-Host (Msg "管理者権限での実行が取り消されたため、インストールしませんでした。" "Setup was not done because running with administrator rights was canceled.")
-            return
-        }
-        $script:ExitCode = $Process.ExitCode
-        if ($script:ExitCode -ne 0) {
-            Write-Host ((Msg "すべてのユーザー向けのインストールは、最後まで終わりませんでした（終了の番号 {0}）。管理者権限のウィンドウに出た文を確かめてください。" "Setup for all users did not finish (exit code {0}). Check the messages in the administrator window.") -f $script:ExitCode)
+        $Result = New-ResultPath
+        $Code = Start-Elevated $PSCommandPath @("-Source", "`"$Source`"", "-Elevated", "-Language", $Lang, "-WindowsLanguage", $WinLang, "-ResultFile", "`"$Result`"") "install"
+        $Done = Get-ElevatedResult $Result
+        if ($null -eq $Code) { return }
+        # 管理者権限の段階が最後まで済んだかは、その段階が書いた結果で決める（ウィンドウを × で閉じると、済んでいても番号が
+        # 0 でなくなるため）。結果がなければ番号で決める。済んでいなければ、番号（1 は、その段階の PowerShell が install.ps1 を
+        # 読み込めなかったとき）を文で示し、この段階は動いたので、初めの 2 のまま返す（1 を返すと、install.bat が、この段階が
+        # 動かなかったと見分けるため）
+        if ($Done -or $Code -eq 0) { $script:ExitCode = 0 } elseif ($Code -eq -196608) {
+            # Windows PowerShell 5.1 は、-File に渡したスクリプトが見つからないと、この番号（0xFFFD0000）で終わる（公式の文書は
+            # なく、公開の報告で知られた値）。管理者権限の段階は別のログオン セッションで動くので、subst で作ったドライブなど、
+            # 元の利用者のセッションにだけあるドライブの install.ps1 が見えず、この番号で終わる。そのウィンドウはすぐ閉じて
+            # 文を読めないので、この段階で、展開し直す場所を伝える
+            Write-Host ((Msg "展開したフォルダ（{0}）からは、すべてのユーザー向けにインストールできませんでした。この PC の中のフォルダ（「ダウンロード」など）に ZIP を展開してから、もう一度実行してください。" "Setup for all users could not be done from the extracted folder ({0}). Extract the ZIP to a folder on this PC (such as your Downloads folder), and then run this again.") -f $Source)
+        } else {
+            Write-Host ((Msg "すべてのユーザー向けのインストールは、最後まで終わりませんでした（終了の番号 {0}）。管理者権限のウィンドウに出た文を確かめてください。" "Setup for all users did not finish (exit code {0}). Check the messages in the administrator window.") -f $Code)
         }
     }
     if ($script:ExitCode -ne 0) { return }
-    Write-Host ((Msg "この PC のすべてのユーザー向けにインストールしました（{0}）。各ユーザーが最初に起動したときに、サンプルの様式を入れるかを尋ねます。展開したフォルダ（{1}）は、削除してかまいません。" "Installed for all users of this PC in {0}. When each user starts the tool for the first time, it asks whether to add the sample forms. You can delete the extracted folder ({1}).") -f $AllUsersDir, $Source)
+    Write-Host ((Msg "この PC のすべてのユーザー向けにインストールしました（{0}）。展開したフォルダ（{1}）は、削除してかまいません。" "Installed for all users of this PC in {0}. You can delete the extracted folder ({1}).") -f $AllUsersDir, $Source)
 }
 
-# 終了の番号。導入が最後まで済んだときだけ 0 にする。Invoke-Main の出力は取り込まない（Python の出力が画面に出るように）
-$script:ExitCode = 1
+# 終了の番号。導入が最後まで済んだときだけ 0 にし、途中で止めたときは 2 のまま返す（1 は、PowerShell がこのスクリプトを
+# 読み込めなかったときの番号として、install.bat が見分ける）
+$script:ExitCode = 2
 try {
     Invoke-Main
 } catch {

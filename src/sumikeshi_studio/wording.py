@@ -92,13 +92,3 @@ def page_ranges(nums: list[int]) -> Join:
             )
             start = None
     return texts.names(parts)
-
-
-# ---------------------------------------------------------------- 様式の操作の結果
-
-
-def done_with_warnings(done: object, warnings: list[object]) -> Join:
-    """様式の保存・削除などはできたが、その後の処理でできなかったことがあるときの文（起動の画面と、導入のときに様式を
-    入れる処理）。done は、できたことの文"""
-    bullets = (texts.Punctuation.BULLET(item=w) for w in warnings)
-    return Join("\n", (texts.Forms.DONE_BUT(done=done), *bullets))

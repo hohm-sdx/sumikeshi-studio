@@ -993,7 +993,7 @@ def test_page_ending_process_does_not_fail_page_analyzed_with_it(
 ):
     """解析のプロセスが2つのとき、1ページの解析で解析のプロセスが終わっても、同時に解析していたページは巻き込まれずに
     解析できる。終わらせたページは、1ページずつのやり直しでも終わり、「✕ 処理できません」になる（理由は「解析の
-    プロセスが途中で終了しました。」）"""
+    プロセスが異常終了しました。」）"""
     from concurrent.futures.process import BrokenProcessPool
 
     monkeypatch.setenv(backend.ENV_PROCESSES, "2")
@@ -1021,7 +1021,7 @@ def test_page_ending_process_does_not_fail_page_analyzed_with_it(
 def test_closing_during_analysis_drops_late_results(
     gui_env, two_pages, monkeypatch, caplog
 ):
-    """起動の画面と解析のプロセスを共有する墨消しの画面（ツールの使い方）を、解析の途中で閉じても、強制終了せず、
+    """起動の画面と解析のプロセスを共有する墨消しの画面（アプリの使い方）を、解析の途中で閉じても、強制終了せず、
     エラーも記録されない。閉じた後に解析が終わったページの結果は、解析の部品には届くが、閉じた画面は受け取らない"""
     import logging
 
@@ -1100,7 +1100,7 @@ def test_window_does_not_close_while_exporting(window, files, tmp_path, monkeypa
 
 
 def test_pages_that_cannot_be_analyzed_show_their_reasons(window, files, monkeypatch):
-    """解析のプロセスが途中で終わったページ（1ページずつのやり直しでも終わる）は「解析のプロセスが途中で終了しました。」、
+    """解析のプロセスが途中で終わったページ（1ページずつのやり直しでも終わる）は「解析のプロセスが異常終了しました。」、
     入力のファイルを読めないページ（imaging.InputError）は、その理由の文だけ（例外の型の名前を付けない）を、処理できない
     ページの理由として示す。ページの一覧は、どちらも「✕ 処理できません」"""
     from concurrent.futures.process import BrokenProcessPool
@@ -1176,8 +1176,8 @@ def test_pages_over_budget_are_drawn_again_when_shown(
     window, files, tmp_path, monkeypatch
 ):
     """作業画像は予算の分だけ持ち（解析の結果は作業画像を持たない）、手放したページは、表示するときに解析のプロセスで
-    元のファイルから描き直して、解析のときと同じ画素で表示する。描き直すあいだは「表示の準備をしています…」。範囲の操作・
-    元に戻す・出力は今までどおり"""
+    元のファイルから描き直して、解析のときと同じ画素で表示する。描き直すあいだは「表示の準備をしています…」。
+    手放したページでも、範囲の操作・元に戻す・出力ができる"""
     import numpy as np
     import pdfcheck
     from conftest import cached_analyze
@@ -1205,13 +1205,13 @@ def test_pages_over_budget_are_drawn_again_when_shown(
         assert np.array_equal(window.cache.get(index), want)
         assert set(window.cache.images) == {index} and st.viewed
     assert drawn == [files[1], files[0], files[1]]  # 予算がないので、先に描いておかない
-    # 範囲の操作と元に戻すは今までどおり
+    # 描き直したページでも、範囲の操作と元に戻すができる
     box = window.pages[1].result.boxes[0]
     click_box(window, box)
     assert not box.active
     window.undo.undo()
     assert box.active
-    # 出力は、作業画像の高さ・幅で範囲を換算するので、今までどおり墨消しする
+    # 出力は、作業画像の高さ・幅で範囲を換算するので、作業画像を手放したページも墨消しする
     out = tmp_path / "out"
     out.mkdir()
     window.export_flow.export_to(out)
@@ -1233,9 +1233,9 @@ def test_pages_ahead_are_drawn_beforehand_one_by_one(window, scan, monkeypatch):
     # 変わるため）
     wait(window, lambda: not window.drawing and window.prefetching is None)
     size = window.work_size(0)
-    # 2ページ分の予算にし、全部を手放してから、1ページ目を表示し直す。ページを移すときのメモリの確かめ（最大で1秒に
+    # 2ページ分の予算にし、全部を手放してから、1ページ目を表示し直す。ページを移すときのメモリの確認（最大で1秒に
     # 1回）が、空いているメモリから予算を決め直さないようにする（決め直すと予算が32MiB以上に戻り、3ページとも
-    # 手放されないので、下の2つ目の待ちが終わらない。描き直しが遅れて前の確かめから1秒を超えたときに起きていた）
+    # 手放されないので、下の2つ目の待ちが終わらない。描き直すのが遅れて前の確認から1秒を超えると、予算を決め直す）
     monkeypatch.setattr(window.watch, "update", lambda available, cached: 2 * size)
     window.cache.budget = 2 * size
     window.cache.images.clear()
@@ -1666,7 +1666,7 @@ def test_export_in_english(new_window, files, tmp_path, monkeypatch):
 
 def test_help_button_shows_operations(window):
     """長い操作の説明は画面に出し続けず、「操作の説明」のボタンでダイアログに出す"""
-    # ウィンドウの題名はツールの名前
+    # ウィンドウの題名はアプリの名前
     assert window.windowTitle() == texts.Common.APP_NAME.ja
     window.help_button.click()
     assert window.shown[-1] == shown(reviewpresenter.help_text())
@@ -1832,7 +1832,7 @@ def _right(win, kind, pos, buttons=None):
 def test_right_drag_scrolls_without_menu(window, files, monkeypatch):
     """右のボタンを押しながら4画素を超えて動かすと、ページの表示をスクロールし、そのあいだは手の形にする。範囲の上で
     押して動かしたときは、離した後に右クリックのメニューを出さない（Windows と同じく、メニューの合図を離したときに
-    出す設定で確かめる）。4画素以下なら、今までどおりメニューを出す。削除したページでもスクロールできる"""
+    出す設定で確かめる）。4画素以下なら、スクロールせずにメニューを出す。削除したページでもスクロールできる"""
     hints = window.qapp.styleHints()
     before = hints.contextMenuTrigger()
     hints.setContextMenuTrigger(Qt.ContextMenuTrigger.Release)
@@ -1871,7 +1871,7 @@ def test_right_drag_scrolls_without_menu(window, files, monkeypatch):
         assert override() is None
         assert all(b.active for b in window.pages[0].result.boxes)  # 範囲は変えない
 
-        # 少しだけ動かして離せば、今までどおりメニューを出す
+        # 少しだけ動かして離せば、スクロールせずにメニューを出す
         center = view.mapFromScene(box.x + box.w / 2, box.y + box.h / 2)
         start = (center.x(), center.y())
         h1 = h.value()
@@ -1901,7 +1901,7 @@ def test_right_drag_scrolls_without_menu(window, files, monkeypatch):
         _right(window, "move", (start[0] + 40, start[1]))
         assert h.value() == h3
 
-        # Ctrl+ホイールの拡大は今までどおり
+        # Ctrl+ホイールでは、表示を拡大する
         scale = view.transform().m11()
         pos = QtCore.QPointF(*start)
         wheel = QtGui.QWheelEvent(

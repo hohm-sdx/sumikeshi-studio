@@ -223,8 +223,8 @@ def test_unreadable_forms_block_opening(tmp_path):
         "u-big.json": "見本の画像（u-big-r1.png）が大きすぎます（縦横の上限は8000画素）",
         "u-broken.json": "ファイルの中身が様式の形になっていません",
         "u-newer.json": (
-            f"新しいバージョンのツールで保存された様式です（フォーマットの番号 {formstore.FORMAT + 1}）。"
-            "ツールを新しいバージョンに更新してください。"
+            f"新しいバージョンの墨消しスタジオで保存された様式です（フォーマットの番号 {formstore.FORMAT + 1}）。"
+            "墨消しスタジオを新しいバージョンに更新してください。"
         ),
         "u-noimage.json": "見本の画像（u-noimage-r1.png）を読めません",
         "u-size.json": "見本の画像の大きさが、様式の情報（size）と合いません",
@@ -399,7 +399,7 @@ def test_title_key():
 
 
 def test_format_numbers(tmp_path):
-    """フォーマットの番号。このツールが扱える番号より大きくても、墨消しに使うのに要る番号
+    """フォーマットの番号。このアプリが扱える番号より大きくても、墨消しに使うのに要る番号
     （usable_from_format）が扱える番号以下なら墨消しに使うが、編集はできない。どちらも大きければ読めない"""
     newer = formstore.FORMAT + 1
     write_form(tmp_path, "u-0001", "今のフォーマットの様式")
@@ -416,14 +416,14 @@ def test_format_numbers(tmp_path):
     (problem,) = loaded.problems
     assert problem.file == "u-0003.json" and problem.newer
     assert shown(problem.reason) == (
-        f"新しいバージョンのツールで保存された様式です（フォーマットの番号 {newer}）。"
-        "ツールを新しいバージョンに更新してください。"
+        f"新しいバージョンの墨消しスタジオで保存された様式です（フォーマットの番号 {newer}）。"
+        "墨消しスタジオを新しいバージョンに更新してください。"
     )
 
 
 def test_saved_json_has_format_and_tool_version(tmp_path, monkeypatch):
-    """保存した .json には、このツールのフォーマットの番号と、保存したツールのバージョンを書く。古いフォーマットの
-    様式を保存すると、このツールのフォーマットになる"""
+    """保存した .json には、このアプリのフォーマットの番号と、保存したアプリのバージョンを書く。古いフォーマットの
+    様式を保存すると、このアプリのフォーマットになる"""
     saved = new_user_form(tmp_path)
     data = json.loads((tmp_path / f"{saved.id}.json").read_text("utf-8"))
     now = formstore.FORMAT
@@ -431,7 +431,7 @@ def test_saved_json_has_format_and_tool_version(tmp_path, monkeypatch):
     version = f"{__version__} (no version.txt)"
     assert data["saved_with"] == version == saved.saved_with
     assert load(tmp_path).forms[0].saved_with == version
-    # フォーマットの番号が1つ大きいツールに見立てる（今のフォーマットの様式は、読めて編集でき、保存すると上がる）
+    # フォーマットの番号が1つ大きいアプリに見立てる（今のフォーマットの様式は、読めて編集でき、保存すると上がる）
     monkeypatch.setattr(formstore, "FORMAT", now + 1)
     old = load(tmp_path).forms[0]
     assert old.format == now and old.editable
@@ -489,7 +489,7 @@ def test_forms_without_frame_record(tmp_path):
 
 def test_previous_version_uses_frame_form_for_masking(tmp_path):
     """保存した様式は、枠の線の記録があっても、墨消しに使うのに要るフォーマットの番号（usable_from_format）を1に
-    する（前のバージョン（フォーマット1）のツールでも墨消しに使える。番号の扱いは test_format_numbers で確かめる）"""
+    する（前のバージョン（フォーマット1）のアプリでも墨消しに使える。番号の扱いは test_format_numbers で確かめる）"""
     spec = new_user_form(tmp_path)
     data = json.loads((tmp_path / f"{spec.id}.json").read_text("utf-8"))
     assert data["usable_from_format"] == 1
@@ -864,7 +864,7 @@ def test_first_broken_item_in_check_order_is_reason(tmp_path, first):
 
 
 def test_size_and_newer_format_are_checked_before_other_items(tmp_path):
-    """大きすぎるファイルは、中身を読まずに、大きすぎることを理由にする。新しいバージョンのツールで保存された様式は、
+    """大きすぎるファイルは、中身を読まずに、大きすぎることを理由にする。新しいバージョンのアプリで保存された様式は、
     識別子・名前などのほかの誤りより先に、新しいバージョンであることを理由にする"""
     newer = formstore.FORMAT + 1
     (tmp_path / "u-huge.json").write_text(
@@ -881,8 +881,8 @@ def test_size_and_newer_format_are_checked_before_other_items(tmp_path):
         "u-huge.json": ("ファイルが大きすぎます（上限は1MB）", False),
         "u-newer.json": (
             (
-                f"新しいバージョンのツールで保存された様式です（フォーマットの番号 {newer}）。"
-                "ツールを新しいバージョンに更新してください。"
+                f"新しいバージョンの墨消しスタジオで保存された様式です（フォーマットの番号 {newer}）。"
+                "墨消しスタジオを新しいバージョンに更新してください。"
             ),
             True,
         ),
@@ -962,7 +962,7 @@ def test_png_check_stops_when_data_grows_beyond_size(monkeypatch):
         formstore.check_png(data)
     assert "画像のデータの大きさが合いません" in shown(caught.value.text)
     assert sum(inflated) <= 2 * 1024**2  # 展開は1回に1MBまで。上限を超えた回で止める
-    # 正しい PNG は今までどおり通る
+    # 正しい PNG は通る
     assert formstore.check_png(png_bytes(10, 10)) == (10, 10)
 
 
@@ -1144,7 +1144,7 @@ def test_copy_forms_uses_image_moved_to_history(tmp_path):
 
 
 def test_copy_forms_skips_image_name_not_made_by_tool(tmp_path):
-    """コピーするときも、.json の見本の画像のファイル名がツールの作る形でなければ、その名前のファイルを開かずに、.json
+    """コピーするときも、.json の見本の画像のファイル名がアプリの作る形でなければ、その名前のファイルを開かずに、.json
     だけをコピーする（読む側と同じく、読めない様式になる）"""
     old, new = tmp_path / "old", tmp_path / "new"
     old.mkdir()

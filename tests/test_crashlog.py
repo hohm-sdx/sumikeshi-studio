@@ -126,7 +126,7 @@ def test_unexpected_exception_is_recorded_and_text_error_is_not(tmp_path):
     assert "role: analysis" in log
     assert log.count("Traceback (most recent call last)") == 1 and "in broken" in log
     assert log.count("KeyError: '試験用の想定外の例外'") == 1
-    assert "TextError" not in log and "解析のプロセスが途中で終了しました" not in log
+    assert "TextError" not in log and "解析のプロセスが異常終了しました" not in log
 
 
 def test_qt_messages_are_recorded(tmp_path):
@@ -203,9 +203,10 @@ def test_previous_abnormal_exit_is_found(tmp_path, monkeypatch):
 
 
 def test_screen_checks_parts_before_loading_them(tmp_path):
-    """画面の起動は、起動のときの部品の確認（nativecheck.check_at_start）を呼ぶまでに、確認する部品（ツールが使う、署名の
+    """画面の起動は、起動のときの部品の確認（nativecheck.check_at_start）を呼ぶまでに、確認する部品（アプリが使う、署名の
     ない14個）に当たるモジュールを読み込まない（異常終了の記録のマーカーを置く処理（mark_running）は、psutil を使わずに
-    プロセスの起動の時刻を読む）。上限まで止められたら、起動の準備の失敗として文を示す"""
+    プロセスの起動の時刻を読む）。上限まで止められたら、別の窓を出さずに、起動の画面の中央の枠に、起動し直すよう伝える
+    文を示す"""
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     out = run(
         """
@@ -216,7 +217,7 @@ def test_screen_checks_parts_before_loading_them(tmp_path):
         from sumikeshi_studio import launcher, nativecheck
         packages = {PurePosixPath(p).parts[0].removesuffix(".libs")
                     for p in nativecheck.UNSIGNED_FILES if nativecheck.used_name(p)}
-        seen, shown = [], []
+        seen, shown, critical = [], [], []
         real = nativecheck.check_at_start
         now = [0.0]
 
@@ -224,19 +225,26 @@ def test_screen_checks_parts_before_loading_them(tmp_path):
             now[0] += 30
             return now[0]
 
-        def check(say):
+        def check(say, **_):
             seen.append(sorted(m for m in sys.modules if m.split(".")[0] in packages))
             return real(say, lambda path: nativecheck.POLICY_BLOCKED, wait=lambda s: None,
                         clock=clock, site=Path("site"))
 
         nativecheck.check_at_start = check
-        QMessageBox.critical = lambda *a, **k: shown.append(a[2])
+        QMessageBox.critical = lambda *a, **k: critical.append(a[2])
         show = launcher.LauncherWindow.show
 
-        def show_then_close(win):  # 起動の準備の失敗を示したら閉じる（60秒で示さなければ閉じる）
+        def show_then_close(win):  # 枠に止められたことを示したら閉じる（60秒で示さなければ閉じる）
             show(win)
+
+            def poll():
+                if win.session.blocked and win.check_frame.isVisible():
+                    lines = win.check_frame.lines
+                    shown.append(" ".join(x.text() for x in lines if not x.isHidden()))
+                    win.close()
+
             timer = QTimer(win)
-            timer.timeout.connect(lambda: shown and win.close())
+            timer.timeout.connect(poll)
             timer.start(100)
             QTimer.singleShot(60000, win.close)
 
@@ -246,14 +254,15 @@ def test_screen_checks_parts_before_loading_them(tmp_path):
             launcher.main()
         except SystemExit:
             pass
-        print(json.dumps({"seen": seen, "shown": shown}, ensure_ascii=False))
+        print(json.dumps({"seen": seen, "shown": shown, "critical": critical}, ensure_ascii=False))
         """,
         tmp_path,
     )
     got = json.loads(out.stdout.strip().splitlines()[-1])
     assert got["seen"] == [[]]
     (text,) = got["shown"]
-    assert "少し待ってから、ツールを起動し直してください。" in text
+    assert "少し待ってから、墨消しスタジオを起動し直してください。" in text
+    assert got["critical"] == []
 
 
 def test_filetime_seconds():
@@ -322,14 +331,14 @@ def test_abnormal_text_is_in_screen_language():
     """前回の異常な終了を示す文は、画面の言語にする（記録の中身は英語のまま）"""
     path = Path("C:/data/crash.log")
     assert shown(crashlog.abnormal_text(path)).startswith(
-        "前回の起動で、ツールが閉じる操作をしないまま終わりました"
+        "前回の起動で、アプリが閉じる操作をしないまま終了しました"
     )
     assert shown(crashlog.abnormal_text(path)).endswith(
         "この記録は、原因の調査に役立つ場合があります。"
     )
     i18n.set_language(i18n.EN)
     assert shown(crashlog.abnormal_text(path)) == (
-        "The last time the tool was started, it ended without being closed (for example, the window "
+        "The last time Sumikeshi Studio was started, it ended without being closed (for example, the window "
         f"suddenly disappeared).\nLog: {path}\n"
         "This record may help investigate the cause."
     )

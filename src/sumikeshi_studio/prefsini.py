@@ -168,7 +168,7 @@ def single(text: str) -> str | bytes | None:
         except UnicodeEncodeError:
             raise Unreadable from None  # 1バイトにできない文字
     if text.startswith("@"):
-        raise Unreadable  # このツールの設定が使わない型（@Variant(…) など）
+        raise Unreadable  # このアプリの設定が使わない型（@Variant(…) など）
     return text
 
 

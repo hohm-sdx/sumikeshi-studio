@@ -12,7 +12,7 @@
 - バージョンごとの SHA-256 を、ここに置く。Qt は配布サイトの .mirrorlist のページの SHA-256、GEOS は GitHub のリリースの
   digest と、ダウンロードしたファイルで計算した値が合うことを確かめてから足す。記録のないバージョンでは、ダウンロードして計算した
   SHA-256 を出して止める（人が確かめてから足す）。記録と違えば、ダウンロードしたファイルを消して止める。
-- 置く場所は、既定では dist/sources-<ツールのバージョン>/（git の対象外）。同じ名前のファイルがあれば、ダウンロードし直さずに照合
+- 置く場所は、既定では dist/sources-<アプリのバージョン>/（git の対象外）。同じ名前のファイルがあれば、ダウンロードし直さずに照合
   する。すべて照合できたら、SHA256SUMS（sha256sum の形）を書く。
 - インターネットからダウンロードしたものなので、アーカイブは展開しない。
 
@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None, get=download) -> int:
     parser.add_argument(
         "--out",
         type=Path,
-        help="置くフォルダ（既定は dist/sources-<ツールのバージョン>/）",
+        help="置くフォルダ（既定は dist/sources-<アプリのバージョン>/）",
     )
     args = parser.parse_args(argv)
     folder = args.out or ROOT / "dist" / f"sources-{tool_version()}"

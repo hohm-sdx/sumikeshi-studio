@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """3つの画面に共通の部品
 
-部品（ボタン・チェック・表など）の形と色は Windows の見た目（Qt の既定の見た目）に任せ、ここではツールが決める
+部品（ボタン・チェック・表など）の形と色は Windows の見た目（Qt の既定の見た目）に任せ、ここではアプリが決める
 ものだけを作る。
 - 状態のラベル（記号・文字・色）と、その色（ライトとダーク。StatusLabel・tone_colors）
 - ページの上の帯（Banner）、項目ごとのラベルの並び（LabelRow）、一覧の行に並べるラベル（LabelDelegate）
@@ -10,7 +10,7 @@
 - 主なボタン（make_primary）と、見出し・補足の文字（heading・note）
 - ツールバーの記号（Windows の記号の書体の字。icon_font_family・glyph_icon）
 - 確認のメッセージ（既定のボタンを「しない」側にする。confirm・ask）
-- ダイアログが開いているかを数える仕組み（dialog・dialog_open。後から起動したツールからの通知を、ダイアログが
+- ダイアログが開いているかを数える仕組み（dialog・dialog_open。後から起動したアプリからの通知を、ダイアログが
   閉じるまで待たせる）
 - 出力の結果のダイアログ（ResultDialog。出力先のフォルダを開くボタンを持つ）
 """
@@ -270,7 +270,7 @@ class CenteredCheckDelegate(QStyledItemDelegate):
     （Qt はセルの左端に描くため）
 
     チェックの状態は項目のまま持つので、itemChanged と setCheckState はそのまま使える。スペースキーで切り替える
-    処理は、Qt の今の処理を使う。
+    処理は、Qt の既定の処理を使う。
     """
 
     def check_rect(self, option, index):
@@ -359,7 +359,7 @@ def make_primary(button: QPushButton) -> QPushButton:
     色が付かない見た目でも分かるよう、文字を一回り大きくし、高さを1.5倍にする
 
     Windows 11 の見た目（Qt 6.12 の windows11）は、既定のボタンの枠の線だけをアクセントの色にして、塗らない。
-    ボタンの色の組に Button・ButtonText を指定すると、その色で塗る（Qt のソースで確認した）。押せないときの色は
+    ボタンの色の組に Button・ButtonText を指定すると、その色で塗る。押せないときの色は
     指定せず、ふつうの押せないボタンの色にする。
     文字の色は HighlightedText とし、アクセントの色とのコントラスト比が4.5に満たなければ、黒か白の高いほうにする"""
     button.setDefault(True)
@@ -557,7 +557,7 @@ def message(parent, title: str, text: str, info: str, warning: bool = False) -> 
 def ask_box(parent, title: str, text: str) -> tuple[QMessageBox, QPushButton]:
     """「はい」「いいえ」で確かめる確認のメッセージと「はい」のボタン。既定のボタン（Enter）と Esc は「いいえ」。
     ボタンの名前は confirm_box と同じ（accept・reject）。Qt の標準のボタンは、Qt の翻訳を読み込んでいないので日本語の
-    画面でも英語の文になるため、ボタンの文はツールが付ける"""
+    画面でも英語の文になるため、ボタンの文はアプリが付ける"""
     return confirm_box(
         parent, title, text, "", render(texts.Common.YES), render(texts.Common.NO)
     )
@@ -579,7 +579,7 @@ _dialogs = 0  # dialog() の中にいる数
 @contextmanager
 def dialog() -> Iterator[None]:
     """確認のメッセージ・ファイルを選ぶダイアログを開いているあいだ数える。Windows の標準のファイルを選ぶダイアログ
-    は、Qt の中でダイアログとして数えられるかを確かめていないので、ツールが自分で数える"""
+    は、Qt の中でダイアログとして数えられるかを確かめていないので、アプリが自分で数える"""
     global _dialogs
     _dialogs += 1
     try:
@@ -589,7 +589,7 @@ def dialog() -> Iterator[None]:
 
 
 def dialog_open() -> bool:
-    """確認のメッセージ・ファイルを選ぶダイアログ・右クリックのメニューが開いている（後から起動したツールから届いた
+    """確認のメッセージ・ファイルを選ぶダイアログ・右クリックのメニューが開いている（後から起動したアプリから届いた
     ファイルは、閉じるまで開かない。ダイアログを出しているあいだに開き直すと、確認の後の操作が別のファイルに効くため）"""
     return (
         _dialogs > 0

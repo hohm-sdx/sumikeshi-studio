@@ -3,8 +3,8 @@
 """異常終了の記録
 
 pythonw.exe で起動すると、エラーの出力（sys.stderr）がなく、プロセスが強制終了したときの理由が残らない
-（Windows で解析中に画面のウィンドウが消えたときも、イベント ログには、ucrtbase.dll の abort による終了だけが
-残った）。プロセスの始めに setup を呼び、%LOCALAPPDATA%\\SumikeshiStudio\\crash.log に、次のものを書く。
+（Windows のイベント ログにも、Python の処理の場所や例外は残らない）。
+プロセスの始めに setup を呼び、%LOCALAPPDATA%\\SumikeshiStudio\\crash.log に、次のものを書く。
 - 起動のたびの見出しの行（日時、バージョン、プロセスの役目、pid）
 - faulthandler の出力（abort・アクセス違反などのときの、全部のスレッドの Python の処理の場所）
 - エラーの出力（pythonw.exe で sys.stderr がないときだけ、ファイルに向ける）
@@ -23,7 +23,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-from . import version
+from . import datadir, version
 from .message import Msg, TextError
 from .texts import Start
 from .worklog import log_dir
@@ -42,6 +42,8 @@ RUNNING_DIR = "running"
 ROLE_SCREEN = "screen"
 ROLE_ANALYSIS = "analysis"
 ROLE_COMMAND = "command"  # コマンドラインからの出力（画面を出さない）
+# 画面から起動したときの、別のプロセスの部品の確認（nativecheck.main）
+ROLE_PART_CHECK = "part-check"
 
 QT_LEVELS = {  # Qt のメッセージの種類の名前（QtMsgType の名前 → 記録に書く名前）
     "QtWarningMsg": "warning",
@@ -81,7 +83,7 @@ def exclude_heap_from_error_report() -> str:
     墨消しする前の画像をディスクに書かない決まりがあり、強制終了したときに WER が保存・送信する報告に、その画像が
     置かれたメモリが入らないようにするため。WerSetFlags はこのプロセスだけに効く（レジストリの設定は変えない。
     レジストリは実行ファイルの名前ごとか PC 全体に効き、ほかのプログラムにも及ぶため）。今の値を読み、
-    WER_NOHEAP を足して設定し、読み直した値を返す文に入れる。失敗してもツールは止めない。
+    WER_NOHEAP を足して設定し、読み直した値を返す文に入れる。失敗してもアプリは止めない。
     """
     if sys.platform != "win32":
         return ""
@@ -112,7 +114,7 @@ def exclude_heap_from_error_report() -> str:
                 f"error report: could not set the flags (read back 0x{after.value:X})"
             )
         return f"error report: heap excluded (flags 0x{after.value:X})"
-    except Exception as e:  # noqa: BLE001  関数がないなど。ツールは止めない
+    except Exception as e:  # noqa: BLE001  関数がないなど。アプリは止めない
         return f"error report: could not set the flags ({type(e).__name__}: {e})"
 
 
@@ -120,7 +122,7 @@ def setup(role: str) -> Path | None:
     """プロセスの始めに呼ぶ。Windows のエラー報告にヒープを含めないようにし（画像を読む前）、記録のファイルを
     開いて見出しの行を書き、異常終了の理由が残るようにする
 
-    記録のファイルを開けなければ、記録は書かない（ツールの動作は止めない）。開いた記録のパスを返す。
+    記録のファイルを開けなければ、記録は書かない（アプリの動作は止めない）。開いた記録のパスを返す。
     """
     global _file
     if _file is not None:
@@ -178,7 +180,7 @@ def stderr_redirected() -> bool:
 
 
 def write(text: str) -> None:
-    """記録に1行（以上）書く。書けなくても、ツールの動作は止めない"""
+    """記録に1行（以上）書く。書けなくても、アプリの動作は止めない"""
     if _file is None:
         return
     try:
@@ -196,7 +198,7 @@ def write_exception(title: str, exc_type, value, tb) -> None:
 def report_unexpected(error: BaseException) -> None:
     """受け取って処理を続ける例外のうち、想定外の例外（文を持たない例外）の経過を、エラーの出力に出す
 
-    文を持つ例外（TextError）は、ツールの利用者に理由の文を示せるので、記録に残さない。エラーの出力は、pythonw.exe で
+    文を持つ例外（TextError）は、アプリの利用者に理由の文を示せるので、記録に残さない。エラーの出力は、pythonw.exe で
     動く画面のプロセスと解析のプロセスでは、記録のファイルに向いている（setup）。コマンドラインでは、コンソールに出る。
     """
     if isinstance(error, TextError):
@@ -218,7 +220,7 @@ def _install_hooks() -> None:
         )
         if (
             sys.stderr is not _file
-        ):  # 開発用の環境では、今までどおりエラーの出力にも出す
+        ):  # 開発用の環境では、元のフックも呼んで、エラーの出力にも出す
             old_thread_hook(args)
 
     def unraisable_hook(u):
@@ -238,7 +240,7 @@ def install_qt_handler() -> None:
     """Qt の警告・重大なエラー・致命的なエラーを記録に書く（画面のプロセスで、setup の後に呼ぶ）
 
     致命的なエラー（qFatal。例：「QThread: Destroyed while thread is still running」）は、Qt が理由を書いた後に
-    abort するため、ここで書かないと理由が残らない。開発用の環境では、今までどおりエラーの出力にも出す。
+    abort するため、ここで書かないと理由が残らない。開発用の環境では、エラーの出力にも出す。
     """
     global _qt_handler
     from PySide6.QtCore import qInstallMessageHandler
@@ -262,8 +264,8 @@ def install_qt_handler() -> None:
 
 
 def abnormal_text(path: Path) -> Msg:
-    """前回、閉じる操作をせずに終わったときに、起動のときに出す文"""
-    return Start.ABNORMAL_EXIT(path=path)
+    """前回、閉じる操作をせずに終わったときに、起動のときに出す文（パスは、示すパス。datadir.shown）"""
+    return Start.ABNORMAL_EXIT(path=datadir.shown(path))
 
 
 def _running_dir() -> Path:
@@ -347,8 +349,8 @@ def _proc_started_at(pid: int) -> float | None:
 def previous_abnormal() -> bool:
     """前回までに、閉じる操作をせずに終わった画面のプロセスがあったか（あれば、そのマーカーを消す）
 
-    動いている画面のプロセス（同じ pid で、起動の時刻も同じもの）のマーカーは残す。ツールを2つ起動したときに、
-    もう1つのツールを異常終了とみなさないため。
+    動いている画面のプロセス（同じ pid で、起動の時刻も同じもの）のマーカーは残す。アプリを2つ起動したときに、
+    もう1つのアプリを異常終了とみなさないため。
     """
     found = False
     try:

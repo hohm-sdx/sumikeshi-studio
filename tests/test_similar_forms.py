@@ -75,7 +75,7 @@ def test_same_length_words_cannot_decide(no_year_forms, scan):
 
 
 def test_photo_with_two_papers_keeps_separate_forms(year_forms, tmp_path):
-    """写真に別々の帳票が2枚写っていれば、今までどおり別の帳票として墨消しする。類似した様式がある帳票は、その用紙の
+    """写真に別々の帳票が2枚写っていれば、それぞれを別の帳票として墨消しする。類似した様式がある帳票は、その用紙の
     題名で決める"""
     photo = tmp_path / "photo.jpg"
     # test_photos.py の2枚の写真と同じ置き方（縦長の写真の上と下）

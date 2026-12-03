@@ -260,8 +260,8 @@ def test_one_line_is_not_both_top_and_bottom(height):
 
 
 def test_range_beyond_left_edge_finds_visible_lines():
-    """欄が画像の左の端からはみ出しても（左の線は写っていない）、写っている上下の線を探す（切り抜く範囲の始めが負になり、
-    画像の反対側を切り出して、上下の線も探さないことがあった）。左右は組にならないので使わない"""
+    """欄が画像の左の端からはみ出しても（左の線は写っていない）、写っている上下の線を探す（切り抜く範囲の始めが負のまま
+    切り出すと、画像の反対側を切り出し、上下の線を探せないため）。左右は組にならないので使わない"""
     img = framed()[:, 200:]
     left, top, right, bottom = INNER
     f = frames.find(img, (left - 200, top, right - left, bottom - top))

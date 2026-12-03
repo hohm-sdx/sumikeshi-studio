@@ -8,23 +8,29 @@ Linux でも Windows でも作れる。作るときはインターネットに�
 2. uv.lock でバージョンを固定したライブラリの Windows 用の配布物を、SHA-256 を照合して python\\Lib\\site-packages に入れる。
    pypdfium2 は、wheels/ の配布物（pypdfium2 5.14.0 のソースと pdfium-binaries 8138 の PDFium で作ったもの）が入る。
    入れた pdfium.dll の SHA-256 も照合する
-3. ツール本体を同じ場所に入れ、使わない部分（ライブラリのツール・テスト、作った環境のパスを書いたスクリプトと記録）を除く。
-   導入で入れる3様式と、ツールのアイコンのファイルが、リポジトリと同じ中身で入ったかを確かめる。
-   ライブラリが読み込む Visual C++ のランタイムのうち、同梱されていないものを python フォルダにコピーする
-4. すべての .exe・.dll・.pyd の署名を osslsigncode で検証し、決まり（SIGNERS・UNSIGNED）から外れたら止める。
-   署名した証明書の失効は、署名の中の証明書の CRL の配布先から make_dist が CRL を取って確かめる
-5. windows/ の導入用のファイルを、表（WINDOWS_PLACES）のとおり、本体（導入先のフォルダになるもの）と外（ツールの利用者が
+3. アプリ本体を同じ場所に入れ、使わない部分（ライブラリのアプリ・テスト、作った環境のパスを書いたスクリプトと記録）を除く。
+   導入で入れる3様式と、アプリのアイコンのファイルが、リポジトリと同じ中身で入ったかを確かめる。
+   ライブラリが読み込む Visual C++ のランタイムのうち、同梱されていないものを python フォルダにコピーする。
+   site-packages の .py を、同梱の Python と同じ版の Python で .pyc（unchecked-hash）にする（インストールでは、展開した
+   実行ファイルを起動しないので、.pyc はここで作る）
+4. すべての .exe・.dll・.pyd の署名を osslsigncode で検証し、部品の台帳（src/sumikeshi_studio/parts.tsv。位置・ライブラリ・
+   署名した組織・SHA-256）と比べ、違えば止める。署名した証明書の失効は、署名の中の証明書の CRL の配布先から make_dist が
+   CRL を取って確かめる
+5. packaging/zip/ の導入用のファイルを、表（ZIP_PLACES）のとおり、本体（導入先のフォルダになるもの）と外（アプリの利用者が
    展開して install.bat を動かすもの）に、フォルダの配置のまま加え（入口の .bat は一番上、PowerShell のスクリプトは
-   scripts\\）、version.txt（バージョン・作った日・元のコミット・公開のソースの場所・Python と PDFium のバージョン。
-   --public のときは元のコミットを書かない）と licenses\\ を、本体と外の両方に入れる
+   scripts\\）、使い方の説明（packaging/ の USAGE-ja.txt・USAGE-en.txt）と、version.txt（バージョン・作った日・元のコミット・
+   公開のソースの場所・Python と PDFium のバージョン。--public のときは元のコミットを書かない）と licenses\\ を、本体と外の
+   両方に入れる
 6. 本体を app\\app.zip にまとめ（中のパスは導入先のフォルダからの相対パス）、その大きさ・SHA-256・ファイルの数とバージョンを
-   app\\app.json に書き、外を dist/sumikeshi-studio-<バージョン>-<日付>-win64.zip にまとめる（app.zip は圧縮済みなので、
-   圧縮せずに入れる）。install.ps1 が、app.json で app.zip を確かめてから、導入先に展開する
+   app\\app.json に書き、外を dist/sumikeshi-studio-<バージョン>-win64.zip にまとめる（app.zip は圧縮済みなので、
+   圧縮せずに入れる。同じ名前の ZIP があれば、作らずに止める。作った日は、名前でなく version.txt の Built の行で示す）。install.ps1 が、app.json で app.zip を確かめてから、導入先に展開する
 
 使い方（リポジトリの直下で。osslsigncode が PATH にないときは、環境変数 OSSLSIGNCODE で場所を渡す）:
-    uv run python tools/make_dist.py [--public]
+    uv run python tools/make_dist.py [--public | --write-parts]
 --public：公開用のパッケージにする。version.txt に元のコミット（Commit の行）を書かず、公開のソースの場所（Source の行）
 だけを書く。コミットしていない変更があるとき・元のコミットが分からないときは作らない。元のコミットは、最後の出力に出す。
+--write-parts：4. まで作り、部品の台帳を、作った部品の値で書き直して止める（ライブラリのバージョンを上げたとき。アプリが
+使うか（used）は台帳の値を残し、台帳になかった部品は yes にする）。
 """
 
 import argparse
@@ -32,6 +38,7 @@ import base64
 import csv
 import email
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -45,12 +52,20 @@ import urllib.parse
 import urllib.request
 import zipfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from sumikeshi_studio import __version__
-from sumikeshi_studio.nativecheck import UNSIGNED_FILES
+from sumikeshi_studio.nativecheck import (
+    NO_SIGNER,
+    PARTS,
+    PARTS_FILE,
+    SITE_PREFIX,
+    Part,
+    format_parts,
+)
 from sumikeshi_studio.version import MADE_PREFIX, VERSION_FILE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,7 +73,7 @@ OUT_DIR = ROOT / "dist"
 BUNDLED_FORMS = (
     ROOT / "src" / "sumikeshi_studio" / "bundled_forms"
 )  # 導入で様式のフォルダに入れる3様式
-# ツールのアイコン（ショートカットとアプリの一覧が指すアイコンのファイルと、画面に付ける PNG。tools/make_icons.py が作る）
+# アプリのアイコン（ショートカットとアプリの一覧が指すアイコンのファイルと、画面に付ける PNG。tools/make_icons.py が作る）
 ICONS = ROOT / "src" / "sumikeshi_studio" / "icons"
 PYTHON_VERSION = "3.14.10"
 PYTHON_FILE = f"python-{PYTHON_VERSION}-embed-amd64.zip"
@@ -71,12 +86,12 @@ PYTHON_SHA256 = "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea415
 PYTHON_PTH = "python314._pth"
 SITE_LINE = "Lib\\site-packages"
 # 画面のライブラリ（PySide6）のうち、配布用パッケージに残すもの（PySide6 のフォルダからの位置。ほかは除く。Visual C++ の
-# ランタイムは VC_RUNTIME_FILES で別に残す）。ツールが使うモジュール（QT_MODULES）と、それらが動くのに要る DLL と
+# ランタイムは VC_RUNTIME_FILES で別に残す）。アプリが使うモジュール（QT_MODULES）と、それらが動くのに要る DLL と
 # プラグインだけにする。使わないモジュールの DLL には、ほかの第三者の部品と、GPL でしか使えないもの（Qt Quick
 # Timeline など）があり、許諾文を調べて入れる手間と配布用パッケージの大きさが増えるため。DLL は、4つの .pyd から、インポート表と
-# 遅延読み込みの表をたどって集めた（残した DLL が除いた DLL を読み込むなら、prune_pyside が止める）。
+# 遅延読み込みの表をたどれるものだけにする（残した DLL が除いた DLL を読み込むなら、prune_pyside が止める）。
 # プラグインは、Qt が実行中に名前で探して読み込むので、インポート表に出ない。ウィンドウを出す qwindows と、既定の
-# 見た目の qmodernwindowsstyle だけを残す（ツールは、画像の読み書き・SVG・TLS・翻訳・OpenGL を Qt で行わない。
+# 見た目の qmodernwindowsstyle だけを残す（アプリは、画像の読み書き・SVG・TLS・翻訳・OpenGL を Qt で行わない。
 # アイコンは書体の記号から描き、クリップボードの画像は qwindows が PNG・DIB を QtGui の組み込みの処理で読む）
 # QtNetwork は、一度に1つだけ起動する仕組み（instance.py の QLocalServer・QLocalSocket）で使う
 QT_MODULES = ("QtCore", "QtGui", "QtWidgets", "QtNetwork")
@@ -94,7 +109,7 @@ PYSIDE_KEEP = [
     "plugins/platforms/qwindows.dll",
     "plugins/styles/qmodernwindowsstyle.dll",
 ]
-# shiboken6 のうち、C++ で拡張を作るためのもの（ヘッダー・CMake の設定・リンク用の .lib）。ツールは使わない
+# shiboken6 のうち、C++ で拡張を作るためのもの（ヘッダー・CMake の設定・リンク用の .lib）。アプリは使わない
 SHIBOKEN_UNUSED = ["include", "lib", "*.lib"]
 # ZIP の中の先頭のフォルダの名前。エクスプローラーの「すべて展開」は ZIP と同じ名前のフォルダの中に
 # 展開するため、ここを短くしてパスを短くする。バージョンと日付は ZIP の名前と version.txt に残す
@@ -104,14 +119,29 @@ NAME = "sumikeshi-studio"  # ZIP の名前の始まり
 # 下の APP_DIR に置く
 APP_DIR = "app"
 APP_ZIP = "app.zip"
+# 同梱の Python の標準ライブラリ（embeddable package の中。中身は .pyc）
+STDLIB_ZIP = "python/python314.zip"
+# site-packages の .pyc に埋め込むソースのパス（導入先のフォルダからの相対パス）。作った場所を埋め込むと、作るたびに中身が
+# 変わる（読み込むときは、Python が実際のソースのパスに直す）
+PYC_SOURCE_DIR = "python/Lib/site-packages"
 APP_JSON = "app.json"
-OUTER, APP = "outer", "app"  # WINDOWS_PLACES の、入れる場所
-# windows/ の導入用のファイル（windows/ からの相対パス）を入れる場所：外（配布用パッケージの一番上。ツールの利用者が展開して
+OUTER, APP = "outer", "app"  # ZIP_PLACES の、入れる場所
+# ZIP の配布用パッケージの導入用のファイルを置くフォルダ
+ZIP_FILES = ROOT / "packaging" / "zip"
+# インストールの形によらない使い方の説明（packaging/ の直下）。展開したときにもインストールした後にも読めるように、外と
+# 本体の両方に入れる
+USAGE_DIR = ROOT / "packaging"
+USAGE_FILES = ("USAGE-ja.txt", "USAGE-en.txt")
+# packaging/zip/ の導入用のファイル（packaging/zip/ からの相対パス）を入れる場所：外（配布用パッケージの一番上。アプリの利用者が展開して
 # install.bat を動かす）と本体（app.zip。導入先のフォルダになる）。README は、展開したときにもインストールした後にも読める
-# ように、両方に入れる。windows/ のファイルは、どれもこの表に書く（書いていないファイルがあれば、作らずに止める）
-WINDOWS_PLACES = {
+# ように、両方に入れる。packaging/zip/ のファイルは、どれもこの表に書く（書いていないファイルがあれば、作らずに止める）
+ZIP_PLACES = {
     "install.bat": (OUTER,),
     "scripts/install.ps1": (OUTER,),
+    # install.bat と uninstall.bat が PowerShell を探す共通の .bat
+    "scripts/find_powershell.bat": (OUTER, APP),
+    # install.ps1 と uninstall.ps1 が読み込む共通の処理
+    "scripts/common.ps1": (OUTER, APP),
     "README-ja.txt": (OUTER, APP),
     "README-en.txt": (OUTER, APP),
     "uninstall.bat": (APP,),
@@ -120,13 +150,12 @@ WINDOWS_PLACES = {
     "sumikeshi-cli.bat": (APP,),
 }
 PRODUCT = (
-    "Sumikeshi Studio"  # version.txt の1行目に書くツールの名前（言語によらない名前）
+    "Sumikeshi Studio"  # version.txt の1行目に書くアプリの名前（言語によらない名前）
 )
-# ライブラリのうち、ツールの動作中に読み込まれない部分（モデルを変換するツールと、ライブラリ自身のテスト）。
-# パスが長いため除く。見本のスキャンの解析・出力と確認画面で読み込まれる810個のモジュールに、
-# これらの中のものはなかった
-# RapidOCR の推論の部分のうち、onnxruntime のほかのもの（PyTorch・Paddle など）も、ツールは使わない
-# （その種類を選んだときだけ読み込む作り）。PyTorch の部分は、install.bat で .pyc に変換するときに
+# ライブラリのうち、アプリの動作中に読み込まれない部分（モデルを変換するツールと、ライブラリ自身のテスト）。
+# パスが長いため除く
+# RapidOCR の推論の部分のうち、onnxruntime のほかのもの（PyTorch・Paddle など）も、アプリは使わない
+# （その種類を選んだときだけ読み込む作り）。PyTorch の部分は、.pyc に変換するときに
 # SyntaxWarning（"\d" is an invalid escape sequence）を出す（配布物の .py の中で唯一）
 RAPIDOCR_ENGINES = "rapidocr/inference_engine"
 SITE_UNUSED_DIRS = [
@@ -137,21 +166,21 @@ SITE_UNUSED_DIRS = [
     ),
 ]
 SITE_UNUSED_NAMES = {"tests", "test"}
-# ライブラリのうち、ツールが使わないファイル。OpenCV の動画の部品は FFmpeg（LGPL-2.1）を含み、ツールは動画の機能を
+# ライブラリのうち、アプリが使わないファイル。OpenCV の動画の部品は FFmpeg（LGPL-2.1）を含み、アプリは動画の機能を
 # 使わない。PyYAML の C の部品（_yaml）は、なければ PyYAML が同じ配布物の Python の実装を使う（RapidOCR の設定を読む
-# omegaconf は CSafeLoader の代わりに SafeLoader を使う）。署名がなく、スマート アプリ コントロールに止められると導入が
-# 止まるため除く
+# omegaconf は CSafeLoader の代わりに SafeLoader を使う）。どちらも署名がなく、スマート アプリ コントロールに止められる
+# ことがあるため除く
 SITE_UNUSED_FILES = ["cv2/opencv_videoio_ffmpeg*.dll", "yaml/_yaml.*.pyd"]
 # Python だけの配布物（py3-none-any）を入れるライブラリ。uv export の一覧の SHA-256 を、uv.lock にあるその配布物のもの
 # だけにして入れる（--require-hashes で、その配布物だけが入る）。Windows 用の配布物の .pyd は署名がなく、スマート アプリ
-# コントロールに止められると導入が止まるため。Windows 用の配布物の .py は、改行のほかは同じ
+# コントロールに止められることがあるため。Windows 用の配布物の .py は、改行のほかは同じ
 PURE_PACKAGES = ("charset-normalizer",)
-# site-packages の直下の、ツールが使わないもの。bin は uv pip install --target が作るコマンドのスクリプトで、1行目に作った
+# site-packages の直下の、アプリが使わないもの。bin は uv pip install --target が作るコマンドのスクリプトで、1行目に作った
 # 環境のパスが書かれ、Windows では動かない。.lock は uv の作業用のロックファイル
 SITE_UNUSED_TOP = ["bin", ".lock", "README.txt"]
-# 作ったときのパス（file:///tmp/…）を書いた記録。ツールは読まない
+# 作ったときのパス（file:///tmp/…）を書いた記録。アプリは読まない
 BUILD_RECORDS = "direct_url.json"
-# 配布用パッケージに入れてはいけないライブラリ（GNU AGPL の PyMuPDF。ツールは pypdfium2 を使う）。入っていたら、作るのを止める
+# 配布用パッケージに入れてはいけないライブラリ（GNU AGPL の PyMuPDF。アプリは pypdfium2 を使う）。入っていたら、作るのを止める
 FORBIDDEN = re.compile(
     r"^(pymupdf|fitz|pymupdf_layout|pymupdf4llm)([-_.].*)?$", re.IGNORECASE
 )
@@ -185,7 +214,7 @@ LICENSE_FILE_NAME = re.compile(
     r"^(licen[cs]e|copying|notice|thirdpartynotices|third[-_]party|authors)",
     re.IGNORECASE,
 )
-# ツール自身のライセンス（AGPL-3.0-only）の全文と、AGPL-3.0 の第7条の追加の許可。リポジトリの直下に置き、
+# アプリ自身のライセンス（AGPL-3.0-only）の全文と、AGPL-3.0 の第7条の追加の許可。リポジトリの直下に置き、
 # pyproject.toml の license-files で配布物の dist-info に入る。全文は gnu.org の agpl-3.0.txt の原文のまま置き、
 # SHA-256 を照合する
 PROJECT = "sumikeshi-studio"
@@ -203,7 +232,7 @@ PDFIUM_DLL_SHA256 = "71a3e63e6ab8f5746a0fc9de9bc3d0c0dc07eb60990dfd37d9db7fc8918
 # ---- 署名の決まり
 # 署名の確認で使う CRL。CDP_LINE は、osslsigncode verify -ignore-cdp
 # の出力の、取らなかった CRL の配布先の行。CRL_ROUNDS は、配布先を集めるために部品を流す回数の上限
-# （配布用パッケージの部品では3回で集まった）。CRL_TIMEOUT は、CRL を取るときに待つ秒数
+# （新しい配布先が出続けるときに止めるため）。CRL_TIMEOUT は、CRL を取るときに待つ秒数
 CDP_LINE = re.compile(
     r"^Ignored (?:TSA's )?CRL distribution point: (\S+)\s*$", re.MULTILINE
 )
@@ -211,24 +240,10 @@ CRL_ROUNDS = 5
 CRL_TIMEOUT = 60
 PEM_CRL_BEGIN = b"-----BEGIN X509 CRL-----"
 PEM_CRL_END = b"-----END X509 CRL-----"
-# 配布用パッケージの中の .exe・.dll・.pyd は、ここに当たれば、その発行先の署名で検証が通ること（上から順に当てる）。どれにも
-# 当たらないものは、署名がなく、nativecheck.UNSIGNED に書いたものであること（ツールの起動のときにも、その一覧の部品を確かめる）。
-# 外れたら配布用パッケージを作るのを止める
+# 配布用パッケージの中の .exe・.dll・.pyd は、部品の台帳（nativecheck.PARTS）のとおりであること（署名のあるものは、検証が
+# 通ること）。台帳の署名のない部品は、アプリの起動のときにも確かめる。外れたら配布用パッケージを作るのを止める
 PE_SUFFIXES = (".exe", ".dll", ".pyd")
-SITE = f"{FOLDER}/python/Lib/site-packages"
-PSF = "Python Software Foundation"
-MICROSOFT = "Microsoft Corporation"
-QT = "The QT Company Oy"
-SIGNERS = [
-    (f"{FOLDER}/python/vcruntime140*.dll", MICROSOFT),
-    # PySide6 からコピーしたもの（provide_vc_runtime）
-    (f"{FOLDER}/python/msvcp140*.dll", QT),
-    (f"{FOLDER}/python/*", PSF),
-    (f"{SITE}/PySide6/**", QT),
-    (f"{SITE}/shiboken6/**", QT),
-    (f"{SITE}/onnxruntime/**", MICROSOFT),
-    (f"{SITE}/*.libs/msvcp140-*.dll", MICROSOFT),
-]
+UNKNOWN_LIBRARY = "?"
 
 
 def pure_hashes(lock_text: str, names=PURE_PACKAGES) -> dict[str, str]:
@@ -279,7 +294,7 @@ def uv(*args: str) -> None:
 
 
 def download(url: str, dest: Path) -> Path:
-    # 標準の名乗り（Python-urllib）では、配布元に 403 で断られた
+    # 標準の名乗り（Python-urllib）は、配布元が 403 で断ることがあるため、名乗りを替える
     req = urllib.request.Request(
         url, headers={"User-Agent": "sumikeshi-studio-make-dist"}
     )
@@ -292,7 +307,7 @@ def fetch_python(work: Path) -> Path:
     """Windows 用の Python（embeddable package）を取得して照合し、展開したフォルダを返す。python314._pth に
     ライブラリの場所を足し、その場所を作る"""
     archive = download(PYTHON_URL, work / PYTHON_FILE)
-    actual = hashlib.sha256(archive.read_bytes()).hexdigest()
+    actual = sha256(archive)
     if actual != PYTHON_SHA256:
         sys.exit(
             f"Python の SHA-256 が、python.org の配布の一覧の値と合いません: {actual}"
@@ -316,7 +331,7 @@ def add_site_line(pth: Path) -> None:
 
 
 def remove_build_leftovers(site: Path) -> list[str]:
-    """ツールが使わない、作った環境のパスを書いたスクリプトと記録を除く。除いたものの site-packages からのパスを返す"""
+    """アプリが使わない、作った環境のパスを書いたスクリプトと記録を除く。除いたものの site-packages からのパスを返す"""
     removed = []
     for name in SITE_UNUSED_TOP:
         p = site / name
@@ -335,24 +350,53 @@ def remove_build_leftovers(site: Path) -> list[str]:
 
 def parse_verify(text: str) -> tuple[str | None, bool]:
     """osslsigncode verify の出力から、署名者の組織（証明書の O）と、検証が通ったかを読む。署名がなければ (None, False)。
-    組織を読めなければ ""（2.9-2 は、署名の後に書き換えたファイルでは署名者の節を出さずに終わる）"""
+    組織を読めなければ ""（2.9-2 と 2.16 は、署名の後に書き換えたファイルでは署名者の節を出さずに終わる）"""
     if "No signature found" in text:
         return None, False
-    # 2.9-2 は「Signer's certificate:」と「Signer #0:」のあいだに「------------------」の行を出す（2.5-4 は出さない）。
-    # ほかの行を飛び越えないよう、区切りの行だけを許す（タイムスタンプの署名者の Subject を拾わないため）
+    # 2.9-2 と 2.16 は「Signer's certificate:」と「Signer #0:」のあいだに「------------------」の行を出す（2.5-4 は
+    # 出さない）。ほかの行を飛び越えないよう、区切りの行だけを許す（タイムスタンプの署名者の Subject を拾わないため）
     signer = re.search(
         r"Signer's certificate:\s*(?:-+\s*)?Signer #0:\s*Subject: (.*)", text
     )
-    org = re.search(r"/O=([^/\n]+)", signer[1]) if signer else None
+    org = subject_org(signer[1]) if signer else None
     ok = "Signature verification: ok" in text and text.rstrip().endswith("Succeeded")
-    return (org[1].strip() if org else ""), ok
+    return (org or ""), ok
+
+
+def subject_org(subject: str) -> str | None:
+    """証明書の Subject の値から、組織（O）を読む。読めなければ None。2.9-2 は「/C=…/O=…/CN=…」の形で出し、2.16 は
+    RFC 2253 の形（「CN=…,O=…,C=…」。値の中の「,」などは、前に「\\」を付ける）で出す"""
+    if subject.startswith("/"):
+        org = re.search(r"/O=([^/\n]+)", subject)
+        return org[1].strip() if org else None
+    for part in split_unescaped(subject, ","):
+        key, *value = split_unescaped(part, "=")
+        if value and key.strip() == "O":
+            return re.sub(r"\\(.)", r"\1", "=".join(value)).strip()
+    return None
+
+
+def split_unescaped(text: str, sep: str) -> list[str]:
+    """text を、前に「\\」の付いていない sep で分ける（「\\」の印は残す）"""
+    parts, start, i = [], 0, 0
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == sep:
+            parts.append(text[start:i])
+            start = i + 1
+        i += 1
+    parts.append(text[start:])
+    return parts
 
 
 def verify_output(path: Path, tool: str, roots: str, crls: Path | None) -> str:
     """ファイルの署名を、Microsoft の Trusted Root Program のルート証明書（roots）で検証した osslsigncode の出力
     （タイムスタンプも）。CRL は配布先から取らず（-ignore-cdp）、crls（PEM の束）があれば渡す。
-    osslsigncode 2.9 は CRL の応答の Content-Type を application/pkix-crl に決め打ちしていて（osslsigncode.c
-    の x509_crl_get）、application/octet-stream で返す Microsoft の CRL を取れないため、CRL は make_dist が取る"""
+    make_dist は、osslsigncode verify を部品ごとに起動する。osslsigncode は、取った CRL を残さない。CRL の取得を
+    osslsigncode に任せると、同じ CRL を部品ごとに取ることになる。そのため、CRL は make_dist が配布先ごとに1回だけ
+    取って渡す"""
     args = [tool, "verify", "-in", str(path), "-CAfile", roots, "-TSA-CAfile", roots]
     args.append("-ignore-cdp")
     if crls is not None:
@@ -457,56 +501,100 @@ def check_bundle(
     verify: Callable[[Path, Path | None], str],
     fetch: Callable[[str], bytes],
     crls: Path,
-) -> tuple[Counter, list[str], list[str], int]:
-    """CRL を集めてから、集め終わった束を渡して全部の部品を流し直し、署名を決まりと比べる。
+    libraries: dict[str, str],
+    parts: Sequence[Part],
+) -> tuple[Counter, list[str], list[str], int, list[Part]]:
+    """CRL を集めてから、集め終わった束を渡して全部の部品を流し直し、部品を台帳と比べる。
     合否を、束を渡さない1回目や集める途中の回の結果に左右させないため（1回目は CRL を確かめないので、
     CRL の配布先を持たない証明書の部品は、束を渡さなければ通ってしまう）。
-    発行先ごとの数、決まりから外れたものの文、取った CRL の URL、集めるのに流した回数を返す"""
+    発行先ごとの数、台帳から外れたものの文、取った CRL の URL、集めるのに流した回数、作った部品の台帳を返す"""
     urls, count = collect_crls(bundle, verify, fetch, crls)
     final = crls if urls else None
-    counts, problems = check_signatures(
-        bundle, lambda p: parse_verify(verify(p, final))
+    counts, problems, found = check_signatures(
+        bundle, lambda p: parse_verify(verify(p, final)), libraries, parts
     )
-    return counts, problems, urls, count
+    return counts, problems, urls, count, found
 
 
 def check_signatures(
-    bundle: Path, verify: Callable[[Path], tuple[str | None, bool]]
-) -> tuple[Counter, list[str]]:
-    """配布用パッケージ（bundle の下の FOLDER）のすべての .exe・.dll・.pyd の署名を、決まり（SIGNERS・UNSIGNED）と比べる。
-    発行先ごとの数と、決まりから外れたものの文の一覧を返す"""
+    bundle: Path,
+    verify: Callable[[Path], tuple[str | None, bool]],
+    libraries: dict[str, str],
+    parts: Sequence[Part],
+) -> tuple[Counter, list[str], list[Part]]:
+    """配布用パッケージ（bundle の下の FOLDER）のすべての .exe・.dll・.pyd を、部品の台帳 parts と比べる（位置・ライブラリ・
+    署名した組織・SHA-256）。署名のあるものは、検証が通ること。署名がなくアプリが使うものは、site-packages の中にあること。
+    libraries は、部品（FOLDER からの位置）→ 入れたライブラリ。発行先ごとの数と、外れたものの文の一覧と、作った部品の台帳（アプリが使うかは、台帳の値。台帳にない部品は使うとする）を返す"""
+    listed = {p.path: p for p in parts}
     counts: Counter = Counter()
     problems = []
-    found = set()  # 配布用パッケージにあった、決めた署名のない部品
+    found = []
     for p in pe_files(bundle):
-        rel = p.relative_to(bundle).as_posix()
-        expected = next(
-            (who for pattern, who in SIGNERS if PurePosixPath(rel).full_match(pattern)),
-            None,
-        )
-        name = rel.removeprefix(SITE + "/")
-        listed = expected is None and name in UNSIGNED_FILES
-        if listed:
-            found.add(name)
+        rel = p.relative_to(bundle).as_posix().removeprefix(f"{FOLDER}/")
         org, ok = verify(p)
+        signer = NO_SIGNER if org is None else org
+        shown = signer or "（読めない）"
+        old = listed.pop(rel, None)
+        now = Part(
+            rel,
+            libraries.get(rel, UNKNOWN_LIBRARY),
+            signer,
+            old.used if old else True,
+            sha256(p),
+        )
+        found.append(now)
+        if org is not None and not ok:
+            # 署名の後に書き換えたファイルなど
+            problems.append(
+                f"署名の検証が通らない（{org or '発行先を読めない'}）：{rel}"
+            )
+        if old is None:
+            problems.append(f"台帳にない部品（{now.library}。署名 {shown}）：{rel}")
+            continue
+        for label, want, have in (
+            ("ライブラリ", old.library, now.library),
+            ("署名した組織", old.signer, signer),
+            ("SHA-256", old.sha256, now.sha256),
+        ):
+            if want != have:
+                problems.append(
+                    f"台帳と違う（{label}：台帳は {want}、実際は {have or '（読めない）'}）：{rel}"
+                )
+        if signer == NO_SIGNER and now.used and not rel.startswith(SITE_PREFIX):
+            # 起動のときの部品の確認は、site-packages の下の部品だけを確かめる（nativecheck.start_parts）
+            problems.append(
+                f"署名のない部品が site-packages の外にある（起動のときの部品の確認で確かめられない）：{rel}"
+            )
         if org is None:
             counts["署名なし"] += 1
-            if not listed:
-                problems.append(f"署名がない：{rel}")
-        elif org == "" and not ok:
-            # 署名の後に書き換えたファイルなど。組織を読めても通らないものは、下で組織つきで出す
-            problems.append(f"署名の検証が通らない（発行先を読めない）：{rel}")
-        elif expected is None:
-            problems.append(f"決まりにない署名（{org}）：{rel}")
-        elif org != expected:
-            problems.append(f"発行先が違う（{org}。決まりは {expected}）：{rel}")
-        elif not ok:
-            problems.append(f"署名の検証が通らない（{org}）：{rel}")
-        else:
+        elif org and ok:
             counts[org] += 1
-    for name in sorted(UNSIGNED_FILES - found):
-        problems.append(f"決めた署名のない部品が見つからない：{name}")
-    return counts, problems
+    for rel in sorted(listed):
+        problems.append(f"台帳にある部品が見つからない：{rel}")
+    return counts, problems, found
+
+
+def part_libraries(base: Path, copied: dict[Path, Path]) -> dict[str, str]:
+    """本体のフォルダ base の .exe・.dll・.pyd（base からの位置）→ 入れたライブラリとバージョン。site-packages の部品は
+    配布物の RECORD で、python フォルダにコピーした Visual C++ のランタイム（copied）はコピー元で決め、ほかの python フォルダの
+    部品は同梱の Python とする。決まらない部品は入れない"""
+    site = base / SITE_PREFIX
+    owner = {
+        f"{SITE_PREFIX}{rel}": f"{d['name']} {d['version']}"
+        for d in read_dists(site)
+        for rel in d["record"]
+    }
+    for dst, src in copied.items():
+        if (lib := owner.get(src.relative_to(base).as_posix())) is not None:
+            owner[dst.relative_to(base).as_posix()] = lib
+    libraries = {}
+    for p in pe_files(base):
+        rel = p.relative_to(base).as_posix()
+        if rel in owner:
+            libraries[rel] = owner[rel]
+        elif rel.startswith("python/") and not rel.startswith(SITE_PREFIX):
+            libraries[rel] = f"Python {PYTHON_VERSION}"
+    return libraries
 
 
 def signature_tool() -> tuple[str, str]:
@@ -514,7 +602,8 @@ def signature_tool() -> tuple[str, str]:
     tool = os.environ.get("OSSLSIGNCODE") or shutil.which("osslsigncode")
     if not tool:
         sys.exit(
-            "osslsigncode が見つかりません。入れるか（Debian・Ubuntu なら apt install osslsigncode）、"
+            "osslsigncode が見つかりません。入れるか（上流の GitHub のリリース "
+            "https://github.com/mtrojnar/osslsigncode/releases のビルド済みのバイナリ）、"
             "環境変数 OSSLSIGNCODE で場所を渡してください"
         )
     import mscerts
@@ -744,7 +833,7 @@ def make_licenses(
     次のときは止める：対応表に行のない全文、対応表にあって licenses/ にない全文、全文の対象が配布用パッケージに1つもない（余計）、
     ライセンスのファイルも対応表の行もない配布物（足りない）、LICENSE_TEXTS の全文の SHA-256 が違う、
     リポジトリの直下の LICENSE（PROJECT_LICENSE）が AGPL-3.0 の原文と違う、追加の許可（PROJECT_LICENSE_EXCEPTION）がない、
-    ツール自身の配布物にその2つのファイルがない、
+    アプリ自身の配布物にその2つのファイルがない、
     Visual C++ のランタイムが対応表のファイルの型のどれにも当てはまらないか、どの配布物から来たかわからない"""
     copies = copies or {}
     rows = read_targets(src)
@@ -814,17 +903,14 @@ def make_licenses(
         if origin(r) is None
     ]
     for name, digest in LICENSE_TEXTS.items():
-        if (src / name).is_file() and hashlib.sha256(
-            (src / name).read_bytes()
-        ).hexdigest() != digest:
+        if (src / name).is_file() and sha256(src / name) != digest:
             problems.append(
                 f"licenses/{name} の SHA-256 が記録と違います（原文から変わっていないか確かめてください）"
             )
     project_license = src.parent / PROJECT_LICENSE
     if (
         not project_license.is_file()
-        or hashlib.sha256(project_license.read_bytes()).hexdigest()
-        != PROJECT_LICENSE_SHA256
+        or sha256(project_license) != PROJECT_LICENSE_SHA256
     ):
         problems.append(
             f"リポジトリの直下の {PROJECT_LICENSE} が、AGPL-3.0 の原文（gnu.org の agpl-3.0.txt）ではありません"
@@ -841,7 +927,7 @@ def make_licenses(
     }
     if missing := sorted({PROJECT_LICENSE, PROJECT_LICENSE_EXCEPTION} - own):
         problems.append(
-            f"ツール自身の配布物（{PROJECT}）に、{'・'.join(missing)} がありません（pyproject.toml の license-files）"
+            f"アプリ自身の配布物（{PROJECT}）に、{'・'.join(missing)} がありません（pyproject.toml の license-files）"
         )
     if problems:
         sys.exit("\n".join(["配布用パッケージの licenses を作れません：", *problems]))
@@ -963,7 +1049,7 @@ def public_commit_problem(commit: str) -> str | None:
 
 def version_file_text(stamp: datetime, site: Path, commit: str | None) -> str:
     """配布用パッケージの version.txt の中身（中身は英語。作った日の行は、version.made_at が MADE_PREFIX で探す。
-    日付は ZIP の名前と同じ stamp から決め、時刻は書かない）。
+    日付は、作り始めたときの stamp から決め、時刻は書かない）。
     commit が None（公開用のパッケージ）なら、Commit の行を書かない"""
     return (
         f"{PRODUCT} {__version__}\r\n{MADE_PREFIX}{stamp:%Y-%m-%d}\r\n"
@@ -979,20 +1065,27 @@ README_FILES = (
 )  # 配布の README（外と本体の両方に入れる）
 
 
-def place_windows_files(src: Path, app: Path, outer: Path) -> None:
-    """windows/（src）の導入用のファイルを、WINDOWS_PLACES のとおり、本体（app）と外（outer）に、フォルダの配置のまま
-    コピーする。表に書いていないファイルか、表にあって windows/ にないファイルがあれば止める"""
+def place_zip_files(src: Path, app: Path, outer: Path) -> None:
+    """packaging/zip/（src）の導入用のファイルを、ZIP_PLACES のとおり、本体（app）と外（outer）に、フォルダの配置のまま
+    コピーする。表に書いていないファイルか、表にあって packaging/zip/ にないファイルがあれば止める"""
     have = {p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()}
-    if have != set(WINDOWS_PLACES):
+    if have != set(ZIP_PLACES):
         sys.exit(
-            "windows/ のファイルと、入れる場所の表（WINDOWS_PLACES）が合いません："
-            f"表にない {sorted(have - set(WINDOWS_PLACES))}、windows/ にない {sorted(set(WINDOWS_PLACES) - have)}"
+            "packaging/zip/ のファイルと、入れる場所の表（ZIP_PLACES）が合いません："
+            f"表にない {sorted(have - set(ZIP_PLACES))}、packaging/zip/ にない {sorted(set(ZIP_PLACES) - have)}"
         )
-    for rel, places in WINDOWS_PLACES.items():
+    for rel, places in ZIP_PLACES.items():
         for place in places:
             dest = (app if place == APP else outer) / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src / rel, dest)
+
+
+def place_usage_files(src: Path, app: Path, outer: Path) -> None:
+    """使い方の説明（src の USAGE_FILES）を、本体（app）と外（outer）の一番上にコピーする"""
+    for name in USAGE_FILES:
+        for dest in (app, outer):
+            shutil.copy2(src / name, dest / name)
 
 
 def unsafe_names(names: list[str]) -> list[str]:
@@ -1024,15 +1117,20 @@ def write_app_zip(src: Path, dest: Path) -> dict:
             z.writestr(name, b"")
         for p, name in zip(files, names, strict=True):
             z.write(p, name)
-    digest = hashlib.sha256()
-    with dest.open("rb") as f:
-        while chunk := f.read(1 << 20):
-            digest.update(chunk)
     return {
         "files": len(names),
         "bytes": dest.stat().st_size,
-        "sha256": digest.hexdigest(),
+        "sha256": sha256(dest),
     }
+
+
+def sha256(path: Path) -> str:
+    """ファイルの SHA-256（16進数）。大きなファイルも、少しずつ読んで求める"""
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def app_manifest(values: dict) -> str:
@@ -1055,15 +1153,13 @@ def write_package_zip(top: Path, dest: Path) -> None:
 
 def check_pdfium_dll(site: Path) -> None:
     """入れた pdfium.dll が、決めたもの（PDFIUM_DLL_SHA256）かを確かめる"""
-    dll = hashlib.sha256(
-        (site / "pypdfium2_raw" / "pdfium.dll").read_bytes()
-    ).hexdigest()
+    dll = sha256(site / "pypdfium2_raw" / "pdfium.dll")
     if dll != PDFIUM_DLL_SHA256:
         sys.exit(f"pdfium.dll の SHA-256 が、決めたものと違います：{dll}")
 
 
 def check_icons(site: Path, src: Path = ICONS) -> None:
-    """配布用パッケージに、ツールのアイコンのファイル（.ico と PNG）が、リポジトリの icons/ と同じ中身で入っているかを
+    """配布用パッケージに、アプリのアイコンのファイル（.ico と PNG）が、リポジトリの icons/ と同じ中身で入っているかを
     確かめる（導入のスクリプトのショートカットとアプリの一覧が、パッケージの中のアイコンのファイルを指すため）"""
     dst = site / "sumikeshi_studio" / "icons"
     want = sorted(p.name for p in src.iterdir() if p.suffix in (".ico", ".png"))
@@ -1074,7 +1170,17 @@ def check_icons(site: Path, src: Path = ICONS) -> None:
         for n in want
     ):
         sys.exit(
-            f"配布用パッケージに、ツールのアイコンが入っていないか、中身がリポジトリのものと違います（{dst}）"
+            f"配布用パッケージに、アプリのアイコンが入っていないか、中身がリポジトリのものと違います（{dst}）"
+        )
+
+
+def check_parts_file(site: Path, src: Path = PARTS_FILE) -> None:
+    """配布用パッケージに、部品の台帳が、リポジトリと同じ中身で入っているかを確かめる（アプリが起動のときに読むため。
+    なければ、アプリは起動できない）"""
+    dst = site / "sumikeshi_studio" / src.name
+    if not dst.is_file() or dst.read_bytes() != src.read_bytes():
+        sys.exit(
+            f"配布用パッケージに、部品の台帳が入っていないか、中身がリポジトリのものと違います（{dst}）"
         )
 
 
@@ -1094,125 +1200,225 @@ def check_bundled_forms(site: Path, src: Path = BUNDLED_FORMS) -> None:
         )
 
 
-def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="配布用パッケージを作る")
-    parser.add_argument(
-        "--public",
-        action="store_true",
-        help="公開用のパッケージにする（version.txt に元のコミットを書かない）",
-    )
-    public = parser.parse_args(argv).public
-    stamp = datetime.now()
-    commit = source_commit()  # 作り始める前の作業ツリーの状態で決める
-    if public and (problem := public_commit_problem(commit)):
+@dataclass
+class Bundle:
+    """作った本体のフォルダ（base。導入先のフォルダの中身になる）と外のフォルダ（outer。アプリの利用者が展開する）、
+    最後に出す値"""
+
+    base: Path
+    outer: Path
+    # python フォルダにコピーした Visual C++ のランタイム（コピー先 → 元）
+    copied: dict[Path, Path]
+    runtimes: dict[str, str | None]
+    removed: list[str]
+    pruned: list[tuple[str, int]]
+    counts: Counter
+    crl_list: list[str]
+    crl_rounds: int
+    license_count: int
+    # .pyc にできなかった .py（本体のフォルダからの位置）
+    uncompiled: list[str] = field(default_factory=list)
+
+
+def check_pyc_magic(base: Path) -> None:
+    """.pyc を作る Python が、同梱の Python と同じ版でなければ止める（pyc_magic_problem。違うと、同梱の Python は作った
+    .pyc を使わない）"""
+    if problem := pyc_magic_problem(base):
         sys.exit(problem)
-    name = f"{NAME}-{__version__}-{stamp:%Y%m%d}-win64"
-    with tempfile.TemporaryDirectory() as tmp:
-        work = Path(tmp)
-        base = work / "bundle" / FOLDER
-        base.mkdir(parents=True)
-        # 作り始める前に、署名を確かめるツールがあるかを見る
-        tool, roots = signature_tool()
-        python = shutil.move(fetch_python(work), base / "python")
-        site = Path(python) / "Lib" / "site-packages"
-        req = work / "requirements.txt"
-        uv("export", "-q", "--frozen", "--no-dev", "--no-emit-project",
-           "--format", "requirements-txt", "-o", str(req))  # fmt: skip
-        req.write_text(
-            keep_pure_hashes(
-                req.read_text("utf-8"),
-                pure_hashes((ROOT / "uv.lock").read_text("utf-8")),
-            ),
-            "utf-8",
-        )
-        target = ["--target", str(site), "--python-platform", "x86_64-pc-windows-msvc",
-                  "--python-version", "3.14"]  # fmt: skip
-        uv("pip", "install", "-q", *target, "--only-binary", ":all:",
-           "--require-hashes", "-r", str(req))  # fmt: skip
-        check_pdfium_dll(site)
-        uv("build", "--wheel", "-q", "-o", str(work / "wheel"))
-        wheel = next((work / "wheel").glob("sumikeshi_studio-*.whl"))
-        uv("pip", "install", "-q", *target, "--no-deps", str(wheel))
-        pruned = prune_pyside(site)
-        if found := sorted(p.name for p in site.iterdir() if FORBIDDEN.match(p.name)):
-            sys.exit(
-                f"配布用パッケージに入れてはいけないライブラリが入りました：{'、'.join(found)}"
-            )
-        for rel in SITE_UNUSED_DIRS:
-            shutil.rmtree(site / rel)
-        for pattern in SITE_UNUSED_FILES:
-            for p in site.glob(pattern):
-                pruned.append((p.relative_to(site).as_posix(), p.stat().st_size))
-                p.unlink()
-        copied = provide_vc_runtime(Path(python), site)
-        for p in sorted(site.rglob("*"), reverse=True):  # 深いものから
-            if p.is_dir() and p.name in SITE_UNUSED_NAMES and p.parent != site:
-                shutil.rmtree(p)
-        for cache in base.rglob("__pycache__"):
-            shutil.rmtree(cache)
-        removed = remove_build_leftovers(site)
-        check_bundled_forms(site)
-        check_icons(site)
-        counts, problems, crl_list, crl_rounds = check_bundle(
-            base.parent,
-            lambda p, crls: verify_output(p, tool, roots, crls),
-            fetch_crl,
-            work / "crls.pem",
-        )
-        if problems:
-            sys.exit(
-                "\n".join(
-                    ["署名の確認で、決まりから外れたものがありました：", *problems]
-                )
-            )
-        # windows/ の導入用のファイルを、本体（base。導入先のフォルダになる）と外（outer。ツールの利用者が展開する）に入れる
-        outer = work / "outer" / FOLDER
-        place_windows_files(ROOT / "windows", base, outer)
-        make_licenses(
-            base,
-            site,
-            copies={
-                dst.relative_to(base).as_posix(): src.relative_to(base).as_posix()
-                for dst, src in copied.items()
-            },
-        )
-        license_count = sum(1 for p in (base / LICENSE_DIR).rglob("*") if p.is_file())
-        runtimes = vc_runtime_versions(base)
-        (base / VERSION_FILE).write_bytes(
-            version_file_text(stamp, site, None if public else commit).encode(
-                "utf-8-sig"
+
+
+def version_commit(commit: str, public: bool) -> str | None:
+    """version.txt の Commit の行に書く元のコミット。公開用のパッケージは書かない（None。公開のリポジトリにない開発の
+    コミットの番号を載せないため）"""
+    return None if public else commit
+
+
+def finish_parts(found: list[Part], problems: list[str], write_parts: bool) -> None:
+    """部品を台帳と比べた結果（found は見つかった部品、problems は台帳と違った点）で、続けるか止めるかを決める。
+    write_parts なら台帳を書き直して止める。台帳と違った点があれば止める（台帳にない署名のない部品は、起動のときの部品の
+    確認の対象にならないため）。どちらでもなければ、何もせずに返す"""
+    if write_parts:
+        PARTS_FILE.write_text(format_parts(found), "utf-8", newline="")
+        sys.exit(
+            "\n".join(
+                [
+                    f"部品の台帳を書き直しました（{PARTS_FILE}）。git diff で違いを確かめてください。",
+                    "台帳になかった部品は used を yes にしました。アプリが読み込まない部品なら no にしてから、作り直してください。",
+                    "前の台帳と違った点：",
+                    *problems,
+                ]
             )
         )
-        # licenses と version.txt は、インストールの前にも読めるように、外にも同じものを入れる
-        shutil.copytree(base / LICENSE_DIR, outer / LICENSE_DIR)
-        shutil.copy2(base / VERSION_FILE, outer / VERSION_FILE)
-        (outer / APP_DIR).mkdir()
-        # 外の ZIP の最長のパスを測る（本体の ZIP と app.json の名前も数える。最後の出力に出す）
-        longest = max(
-            len(p.relative_to(outer.parent).as_posix())
-            for p in [
-                *outer.rglob("*"),
-                outer / APP_DIR / APP_ZIP,
-                outer / APP_DIR / APP_JSON,
-            ]
+    if problems:
+        sys.exit("\n".join(["部品が、台帳と違いました：", *problems]))
+
+
+def build_bundle(
+    work: Path, stamp: datetime, commit: str, public: bool, write_parts: bool = False
+) -> Bundle:
+    """手順 1〜5：work の下に、本体のフォルダと外のフォルダを作る。write_parts なら、4. の後に部品の台帳を書き直して止める"""
+    base = work / "bundle" / FOLDER
+    base.mkdir(parents=True)
+    # 作り始める前に、署名を確かめるツールがあるかを見る
+    tool, roots = signature_tool()
+    python = shutil.move(fetch_python(work), base / "python")
+    site = Path(python) / "Lib" / "site-packages"
+    req = work / "requirements.txt"
+    uv("export", "-q", "--frozen", "--no-dev", "--no-emit-project",
+       "--format", "requirements-txt", "-o", str(req))  # fmt: skip
+    req.write_text(
+        keep_pure_hashes(
+            req.read_text("utf-8"),
+            pure_hashes((ROOT / "uv.lock").read_text("utf-8")),
+        ),
+        "utf-8",
+    )
+    target = ["--target", str(site), "--python-platform", "x86_64-pc-windows-msvc",
+              "--python-version", "3.14"]  # fmt: skip
+    uv("pip", "install", "-q", *target, "--only-binary", ":all:",
+       "--require-hashes", "-r", str(req))  # fmt: skip
+    check_pdfium_dll(site)
+    uv("build", "--wheel", "-q", "-o", str(work / "wheel"))
+    wheel = next((work / "wheel").glob("sumikeshi_studio-*.whl"))
+    uv("pip", "install", "-q", *target, "--no-deps", str(wheel))
+    pruned = prune_pyside(site)
+    if found := sorted(p.name for p in site.iterdir() if FORBIDDEN.match(p.name)):
+        sys.exit(
+            f"配布用パッケージに入れてはいけないライブラリが入りました：{'、'.join(found)}"
         )
-        app = write_app_zip(base, outer / APP_DIR / APP_ZIP)
-        (outer / APP_DIR / APP_JSON).write_text(
-            app_manifest(app), "ascii", newline="\r\n"
+    for rel in SITE_UNUSED_DIRS:
+        shutil.rmtree(site / rel)
+    for pattern in SITE_UNUSED_FILES:
+        for p in site.glob(pattern):
+            pruned.append((p.relative_to(site).as_posix(), p.stat().st_size))
+            p.unlink()
+    copied = provide_vc_runtime(Path(python), site)
+    for p in sorted(site.rglob("*"), reverse=True):  # 深いものから
+        if p.is_dir() and p.name in SITE_UNUSED_NAMES and p.parent != site:
+            shutil.rmtree(p)
+    for cache in base.rglob("__pycache__"):
+        shutil.rmtree(cache)
+    removed = remove_build_leftovers(site)
+    check_bundled_forms(site)
+    check_icons(site)
+    check_parts_file(site)
+    check_pyc_magic(base)
+    uncompiled = [f"{PYC_SOURCE_DIR}/{rel}" for rel in compile_pyc(site)]
+    counts, problems, crl_list, crl_rounds, found = check_bundle(
+        base.parent,
+        lambda p, crls: verify_output(p, tool, roots, crls),
+        fetch_crl,
+        work / "crls.pem",
+        part_libraries(base, copied),
+        PARTS,
+    )
+    finish_parts(found, problems, write_parts)
+    # packaging/zip/ の導入用のファイルを、本体（base。導入先のフォルダになる）と外（outer。アプリの利用者が展開する）に入れる
+    outer = work / "outer" / FOLDER
+    place_zip_files(ZIP_FILES, base, outer)
+    place_usage_files(USAGE_DIR, base, outer)
+    make_licenses(
+        base,
+        site,
+        copies={
+            dst.relative_to(base).as_posix(): src.relative_to(base).as_posix()
+            for dst, src in copied.items()
+        },
+    )
+    license_count = sum(1 for p in (base / LICENSE_DIR).rglob("*") if p.is_file())
+    runtimes = vc_runtime_versions(base)
+    (base / VERSION_FILE).write_bytes(
+        version_file_text(stamp, site, version_commit(commit, public)).encode(
+            "utf-8-sig"
         )
-        OUT_DIR.mkdir(exist_ok=True)
-        zip_path = OUT_DIR / f"{name}.zip"
-        write_package_zip(outer, zip_path)
-    size = Path(zip_path).stat().st_size / 1024 / 1024
+    )
+    # licenses と version.txt は、インストールの前にも読めるように、外にも同じものを入れる
+    shutil.copytree(base / LICENSE_DIR, outer / LICENSE_DIR)
+    shutil.copy2(base / VERSION_FILE, outer / VERSION_FILE)
+    return Bundle(
+        base=base,
+        outer=outer,
+        copied=copied,
+        runtimes=runtimes,
+        removed=removed,
+        pruned=pruned,
+        counts=counts,
+        crl_list=crl_list,
+        crl_rounds=crl_rounds,
+        license_count=license_count,
+        uncompiled=uncompiled,
+    )
+
+
+def pyc_magic_problem(base: Path) -> str | None:
+    """同梱の Python の標準ライブラリの .pyc の magic が、.pyc を作る Python と違えば理由（違うと、同梱の Python は作った
+    .pyc を使わない）"""
+    with zipfile.ZipFile(base / STDLIB_ZIP) as z:
+        name = next(n for n in z.namelist() if n.endswith(".pyc"))
+        magic = z.read(name)[:4]
+    if magic != importlib.util.MAGIC_NUMBER:
+        return (
+            f"同梱の Python と、.pyc を作る Python の版が合いません（{magic.hex()} と "
+            f"{importlib.util.MAGIC_NUMBER.hex()}）"
+        )
+    return None
+
+
+def compile_pyc(site: Path) -> list[str]:
+    """site の下の .py を、unchecked-hash の .pyc にする（ソースの日時を見ないので、ZIP の日時に左右されない。インストールは
+    導入先のフォルダごと入れ替えるので、.py と .pyc はずれない）。埋め込むソースのパスは PYC_SOURCE_DIR にする。
+    コンパイルできなかったファイル（site からの位置）を返す（そのファイルは、アプリの動作中に読み込まれない。読み込まれれば、
+    インストールした後も同じく失敗する）。1つのプロセスで作る（-j 1）。並べて作ると、どのファイルをどのプロセスが作るかが
+    回ごとに変わり、marshal が参照の印を付けるかが、同じプロセスで先に作ったファイルで変わるので、同じソースから違う .pyc が
+    できることがある"""
+    result = subprocess.run(
+        [sys.executable, "-W", "ignore::SyntaxWarning", "-m", "compileall", "-q", "-j", "1",
+         "-d", PYC_SOURCE_DIR, "--invalidation-mode", "unchecked-hash", str(site)],
+        check=False, capture_output=True, text=True,
+    )  # fmt: skip
+    failed = re.findall(r"\*\*\* Error compiling '([^']+)'", result.stdout)
+    if result.returncode and not failed:
+        sys.exit(f".pyc を作れませんでした：\n{result.stdout}{result.stderr}")
+    return sorted(Path(f).relative_to(site).as_posix() for f in failed)
+
+
+def write_distribution(bundle: Bundle, dest: Path) -> tuple[dict, int]:
+    """手順 6：本体を app.zip にまとめ、外を dest の ZIP にまとめる。(app.json の値, 外の ZIP の中の最長のパスの文字数)"""
+    outer = bundle.outer
+    (outer / APP_DIR).mkdir()
+    # 外の ZIP の最長のパスを測る（本体の ZIP と app.json の名前も数える。最後の出力に出す）
+    longest = max(
+        len(p.relative_to(outer.parent).as_posix())
+        for p in [
+            *outer.rglob("*"),
+            outer / APP_DIR / APP_ZIP,
+            outer / APP_DIR / APP_JSON,
+        ]
+    )
+    app = write_app_zip(bundle.base, outer / APP_DIR / APP_ZIP)
+    (outer / APP_DIR / APP_JSON).write_text(app_manifest(app), "ascii", newline="\r\n")
+    dest.parent.mkdir(exist_ok=True)
+    write_package_zip(outer, dest)
+    return app, longest
+
+
+def report(
+    bundle: Bundle, zip_path: Path, app: dict, longest: int, commit: str, public: bool
+) -> None:
+    """作った配布用パッケージの値を出す"""
+    size = zip_path.stat().st_size / 1024 / 1024
     print(f"{zip_path}（{size:.0f}MB、ZIP の中の最長のパス {longest}文字）")
     print(
         f"本体の ZIP：{FOLDER}/{APP_DIR}/{APP_ZIP}（{app['bytes'] / 1024 / 1024:.0f}MB、ファイル {app['files']}個、"
         f"SHA-256 {app['sha256']}）"
     )
+    runtimes = bundle.runtimes
     print(
         "python フォルダにコピーした Visual C++ のランタイム："
         + (
-            "、".join(f"{p.name}（{runtimes.get('python/' + p.name)}）" for p in copied)
+            "、".join(
+                f"{p.name}（{runtimes.get('python/' + p.name)}）" for p in bundle.copied
+            )
             or "なし"
         )
     )
@@ -1224,24 +1430,28 @@ def main(argv: list[str] | None = None) -> None:
         if versions
         else f"配布用パッケージの中の Visual C++ のランタイム：{len(runtimes)}個（バージョンを読めませんでした）"
     )
-    print(f"除いた、作った環境のスクリプトと記録：{'、'.join(removed) or 'なし'}")
     print(
-        f"配布用パッケージの licenses：ファイル {license_count}個（一覧は {LICENSE_DIR}/{LICENSE_INDEX}）"
+        f"除いた、作った環境のスクリプトと記録：{'、'.join(bundle.removed) or 'なし'}"
+    )
+    print(f"コンパイルできなかった .py：{'、'.join(bundle.uncompiled) or 'なし'}")
+    print(
+        f"配布用パッケージの licenses：ファイル {bundle.license_count}個（一覧は {LICENSE_DIR}/{LICENSE_INDEX}）"
     )
     print(
-        f"除いた、ツールが使わない PySide6・shiboken6・OpenCV・PyYAML の部品：{len(pruned)}個、"
-        f"{sum(size for _, size in pruned):,}バイト"
+        f"除いた、アプリが使わない PySide6・shiboken6・OpenCV・PyYAML の部品：{len(bundle.pruned)}個、"
+        f"{sum(size for _, size in bundle.pruned):,}バイト"
     )
+    counts = bundle.counts
     signed = "・".join(
         f"{who} {n}個" for who, n in counts.most_common() if who != "署名なし"
     )
     print(
-        f"署名の確認：{signed}、署名なし {counts['署名なし']}個（決めた一覧の{len(UNSIGNED_FILES)}個と同じ）"
+        f"部品の確認：台帳の{len(PARTS)}個と同じ（署名 {signed}、署名なし {counts['署名なし']}個）"
     )
     print(
-        f"署名の確認で使った CRL：{len(crl_list)}個（配布先を集めるのに部品を{crl_rounds}回流した）"
+        f"署名の確認で使った CRL：{len(bundle.crl_list)}個（配布先を集めるのに部品を{bundle.crl_rounds}回流した）"
     )
-    for url in crl_list:
+    for url in bundle.crl_list:
         print(f"  {url}")
     print(
         f"{COMMIT_PREFIX}{commit}"
@@ -1251,6 +1461,86 @@ def main(argv: list[str] | None = None) -> None:
             else "（version.txt に書いた元のコミット）"
         )
     )
+
+
+def add_public_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--public",
+        action="store_true",
+        help="公開用のパッケージにする（version.txt に元のコミットを書かない）",
+    )
+
+
+def stray_package_files(root: Path = ROOT) -> list[str]:
+    """src/ の下の、git が追跡していないファイル（無視されたファイルも含む。__pycache__ の中のほか）。root からの位置。
+    uv build は、追跡していないファイルもアプリの配布物に入れるため。git がないときは空"""
+    git = shutil.which("git")
+    if not git:
+        return []
+    status = subprocess.run(
+        [git, "-C", str(root), "status", "--porcelain", "--ignored", "--untracked-files=all", "--", "src/"],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    found = []
+    for line in status.stdout.splitlines():
+        if line[:2] in ("??", "!!") and "/__pycache__/" not in line:
+            found.append(line[3:].strip('"'))
+    return sorted(found)
+
+
+def start(public: bool) -> tuple[datetime, str]:
+    """作り始める日時と、元のコミット（作り始める前の作業ツリーの状態で決める）。公開用で元のコミットが決まらないとき、
+    src/ に追跡していないファイルがあるときは止める（公開用のパッケージの version.txt には元のコミットを書かないので、
+    後から気づけないため）"""
+    stamp = datetime.now()
+    commit = source_commit()
+    if public and (problem := public_commit_problem(commit)):
+        sys.exit(problem)
+    if public and (stray := stray_package_files(ROOT)):
+        sys.exit(
+            "src/ に git が追跡していないファイルがあるので、公開用のパッケージを作りません（消すか、コミットしてから作る）："
+            + "、".join(stray)
+        )
+    return stamp, commit
+
+
+def refuse_existing(*paths: Path) -> None:
+    """同じ名前の出力が dist/ にあれば、作らずに止める。名前に日付を入れないので、作り直すと、前に配ったものや確認に
+    使ったものと同じ名前の、中身の違うファイルになるため"""
+    found = [p.name for p in paths if p.exists()]
+    if found:
+        sys.exit(
+            f"dist/ に同じ名前のファイルがあるので、作りません：{'、'.join(found)}。"
+            "前のファイルを移すか消してから、もう一度作ってください。"
+        )
+
+
+def package_name() -> str:
+    """配布用パッケージのファイルの名前（拡張子なし）。同じバージョンなら同じ名前にする（Releases のページの名前を、
+    作った日で変えないため）"""
+    return f"{NAME}-{__version__}-win64"
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="配布用パッケージを作る")
+    group = parser.add_mutually_exclusive_group()
+    add_public_option(group)
+    group.add_argument(
+        "--write-parts",
+        action="store_true",
+        help="部品の台帳を、作った部品の値で書き直して止める（ライブラリのバージョンを上げたとき）",
+    )
+    args = parser.parse_args(argv)
+    public = args.public
+    zip_path = OUT_DIR / f"{package_name()}.zip"
+    # 部品の台帳を書き直すだけのときは、ZIP を書かずに止まるので、前の ZIP があってもよい
+    if not args.write_parts:
+        refuse_existing(zip_path)
+    stamp, commit = start(public)
+    with tempfile.TemporaryDirectory() as tmp:
+        bundle = build_bundle(Path(tmp), stamp, commit, public, args.write_parts)
+        app, longest = write_distribution(bundle, zip_path)
+        report(bundle, zip_path, app, longest, commit, public)
 
 
 if __name__ == "__main__":

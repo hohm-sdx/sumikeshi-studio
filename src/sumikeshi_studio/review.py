@@ -80,7 +80,7 @@ class Document:
     number: int = 0  # 開いたファイルの中での順番（0始まり）
     pages: list[PageState] = field(default_factory=list)
     exported: bool = False  # 出力した後に解除・追加をすると False に戻る
-    # 開いたときに選ばれていた OCR。題名の判別に使い、解析し直すときも同じものを使う
+    # 題名の判別に使う OCR。解析し直すときも同じものを使う
     engine: ocr.Engine = ocr.Engine.RAPIDOCR
     # 作業ログの「OCR」の列に書く OCR の名前（いつも RapidOCR）
     engine_label: str = "RapidOCR"

@@ -67,6 +67,11 @@ def log_dir() -> Path:
     return datadir.data_dir()
 
 
+def shown_log_dir() -> Path:
+    """画面とコマンドラインに示し、エクスプローラーで開く、作業ログのフォルダ（datadir.shown）"""
+    return datadir.shown(log_dir())
+
+
 def append(record: dict) -> Path:
     """作業ログ（CSV、UTF-8 BOM 付き）に1行足し、ファイルの場所を返す"""
     path = log_dir() / LOG_NAME

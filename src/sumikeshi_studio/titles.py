@@ -17,8 +17,8 @@ from .formstore import TEMPLATE_SCALE, FormSpec, title_key
 from .notes import Note, NoteKind
 
 # 印字のある範囲の上からこの分の1を、題名として読む。印字のある範囲は、濃さ TITLE_INK 未満の画素が
-# TITLE_MIN_INK 個以上ある行の範囲とする。傾きを直すと画像の周りに白い余白が付き、12度の傾きでは
-# 画像の上から8分の1の範囲に題名が入らなかったため、画像の上端ではなく印字の上端から測る
+# TITLE_MIN_INK 個以上ある行の範囲とする。傾きを直すと画像の周りに白い余白が付き、傾きが大きいと
+# 画像の上から8分の1の範囲に題名が入らないことがあるため、画像の上端ではなく印字の上端から測る
 TITLE_PART = 8
 TITLE_MIN_INK = 20
 # 読む範囲の上に、読む範囲の高さのこの分の1の白い余白を足す（A4 の 200dpi の作業画像で約20行）。
@@ -49,7 +49,7 @@ def read_title(gray: np.ndarray, engine: ocr.Engine) -> str:
     top = gray[first:end]
     if region is not None:
         # 横も用紙の上の印字のある範囲に限る。OCR は長い辺を縮めてから読むため、机を含めて幅が広いと
-        # 題名の文字が小さくなり、写真の長辺の50%に写った従たる給与の申告書の題名を読めなかった
+        # 題名の文字が小さくなり、帳票が小さく写った写真では、題名を読めないことがある
         cols = np.flatnonzero(ink[first:end].any(axis=0))
         if cols.size:
             top = top[:, cols[0] : cols[-1] + 1]
